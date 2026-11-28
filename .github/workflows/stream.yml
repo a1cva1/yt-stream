@@ -4,17 +4,8 @@ on:
   workflow_dispatch:
     inputs:
       video_url:
-        description: "Video direct-download link (e.g. Dropbox link ending in dl=1)"
+        description: "Video direct-download link (intro already inside the video; e.g. Dropbox link ending in dl=1)"
         required: true
-        type: string
-      image_url:
-        description: "Intro image direct-download link (optional)"
-        required: false
-        type: string
-      image_minutes:
-        description: "How long the intro image shows, in minutes"
-        required: false
-        default: "5"
         type: string
 
 jobs:
@@ -30,8 +21,6 @@ jobs:
         env:
           STREAM_KEY: ${{ secrets.STREAM_KEY }}
           VIDEO_URL: ${{ inputs.video_url }}
-          IMAGE_URL: ${{ inputs.image_url }}
-          IMAGE_MINUTES: ${{ inputs.image_minutes }}
         run: |
           set -e
           if [ -z "$STREAM_KEY" ]; then
@@ -39,31 +28,6 @@ jobs:
             exit 1
           fi
           curl -L --fail -o video.mp4 "$VIDEO_URL"
-          SOURCE="video.mp4"
-          if [ -n "$IMAGE_URL" ]; then
-            curl -L --fail -o image.jpg "$IMAGE_URL"
-            W=$(ffprobe -v error -select_streams v:0 -show_entries stream=width -of csv=p=0 video.mp4)
-            H=$(ffprobe -v error -select_streams v:0 -show_entries stream=height -of csv=p=0 video.mp4)
-            FR=$(ffprobe -v error -select_streams v:0 -show_entries stream=avg_frame_rate -of csv=p=0 video.mp4)
-            FPS=$(printf '%s' "$FR" | awk -F/ '{if ($2 > 0) printf "%d", $1/$2; else print 30}')
-            [ -z "$W" ] && W=1080
-            [ -z "$H" ] && H=1920
-            [ -z "$FPS" ] && FPS=30
-            AR=$(ffprobe -v error -select_streams a:0 -show_entries stream=sample_rate -of csv=p=0 video.mp4)
-            [ -z "$AR" ] && AR=44100
-            echo "Building the ${IMAGE_MINUTES}-minute intro..."
-            ffmpeg -y -loop 1 -i image.jpg -f lavfi -i "anullsrc=r=${AR}:cl=stereo" \
-              -t $((IMAGE_MINUTES * 60)) \
-              -vf "scale=${W}:${H}:force_original_aspect_ratio=decrease,pad=${W}:${H}:(ow-iw)/2:(oh-ih)/2,fps=${FPS},format=yuv420p" \
-              -c:v libx264 -preset veryfast -b:v 4500k -maxrate 4500k -bufsize 9000k \
-              -c:a aac -b:a 128k -shortest intro.mp4
-            echo "Merging intro + video into one file (this takes a while)..."
-            ffmpeg -y -i intro.mp4 -i video.mp4 \
-              -filter_complex "[0:v]fps=${FPS},format=yuv420p,setsar=1[v0];[1:v]fps=${FPS},format=yuv420p,setsar=1[v1];[0:a]aresample=${AR}:async=1[a0];[1:a]aresample=${AR}:async=1[a1];[v0][a0][v1][a1]concat=n=2:v=1:a=1[v][a]" \
-              -map "[v]" -map "[a]" \
-              -c:v libx264 -preset veryfast -b:v 4500k -maxrate 4500k -bufsize 9000k \
-              -c:a aac -b:a 128k combined.mp4
-            SOURCE="combined.mp4"
-          fi
-          echo "Going live with $SOURCE ..."
-          ffmpeg -re -i "$SOURCE" -c copy -f flv "rtmps://a.rtmps.youtube.com/live2/$STREAM_KEY"
+          echo "Going live..."
+          ffmpeg -re -i video.mp4 -c copy -f flv "rtmps://a.rtmps.youtube.com/live2/$STREAM_KEY" || \
+          ffmpeg -re -i video.mp4 -c:v libx264 -preset veryfast -b:v 4500k -maxrate 4500k -bufsize 9000k -pix_fmt yuv420p -c:a aac -b:a 128k -f flv "rtmps://a.rtmps.youtube.com/live2/$STREAM_KEY"
