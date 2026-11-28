@@ -4,7 +4,7 @@ on:
   workflow_dispatch:
     inputs:
       video_url:
-        description: "Video direct-download link (intro already inside the video; e.g. Dropbox link ending in dl=1)"
+        description: "Video link (intro already inside the video). Google Drive share link or Dropbox dl=1 link both work"
         required: true
         type: string
 
@@ -27,7 +27,14 @@ jobs:
             echo "STREAM_KEY secret is not set. Add it under repo Settings > Secrets and variables > Actions."
             exit 1
           fi
-          curl -L --fail -o video.mp4 "$VIDEO_URL"
+          if echo "$VIDEO_URL" | grep -q "drive.google.com"; then
+            echo "Google Drive link detected - downloading with gdown..."
+            python3 -m pip install -q gdown
+            python3 -m gdown --fuzzy "$VIDEO_URL" -O video.mp4
+          else
+            curl -L --fail -o video.mp4 "$VIDEO_URL"
+          fi
+          ls -la video.mp4
           echo "Going live..."
           ffmpeg -re -i video.mp4 -c copy -f flv "rtmps://a.rtmps.youtube.com/live2/$STREAM_KEY" || \
           ffmpeg -re -i video.mp4 -c:v libx264 -preset veryfast -b:v 4500k -maxrate 4500k -bufsize 9000k -pix_fmt yuv420p -c:a aac -b:a 128k -f flv "rtmps://a.rtmps.youtube.com/live2/$STREAM_KEY"
