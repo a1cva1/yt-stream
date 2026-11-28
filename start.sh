@@ -126,10 +126,10 @@ if [ "$HAVE_IMAGE" = "1" ]; then
 else
   say "LIVE - streaming to YouTube now..."
 fi
-ffmpeg -re -f concat -safe 0 -i "$LIST" -c copy -f flv "rtmp://a.rtmp.youtube.com/live2/$STREAM_KEY"
+ffmpeg -re -f concat -safe 0 -i "$LIST" -c copy -f flv "rtmps://a.rtmps.youtube.com/live2/$STREAM_KEY"
 if [ $? -ne 0 ]; then
   say "Stream-copy failed. Retrying with the video only, re-encoded..."
-  ffmpeg -re -i "$VIDEO" -c:v libx264 -preset veryfast -b:v 4500k -maxrate 4500k -bufsize 9000k -pix_fmt yuv420p -c:a aac -b:a 128k -f flv "rtmp://a.rtmp.youtube.com/live2/$STREAM_KEY"
+  ffmpeg -re -i "$VIDEO" -c:v libx264 -preset veryfast -b:v 4500k -maxrate 4500k -bufsize 9000k -pix_fmt yuv420p -c:a aac -b:a 128k -f flv "rtmps://a.rtmps.youtube.com/live2/$STREAM_KEY"
 fi
 
 printf '%s' "$COMBO" > "$DATA/.streamed"
