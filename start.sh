@@ -26,6 +26,14 @@ say() {
 # Tiny status page so the app has a live port (5678) on Altare.
 httpd -p 5678 -h "$DATA/www" 2>/dev/null &
 
+# DNS safety net: some hosts hand the container no working resolver
+# (curl error 6, "Could not resolve host"). Make sure public DNS
+# servers are always available as a fallback.
+if ! grep -q '1\.1\.1\.1' /etc/resolv.conf 2>/dev/null; then
+  printf 'nameserver 1.1.1.1\nnameserver 8.8.8.8\n' >> /etc/resolv.conf 2>/dev/null || true
+  echo "[yt-stream] Added public DNS fallback servers (1.1.1.1, 8.8.8.8)"
+fi
+
 if [ -z "${STREAM_KEY:-}" ]; then
   say "STREAM_KEY is not set. Add it in Altare env vars, then restart the app."
   idle
