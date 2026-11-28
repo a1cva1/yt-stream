@@ -1,0 +1,64 @@
+name: Stream to YouTube
+
+on:
+  workflow_dispatch:
+    inputs:
+      video_url:
+        description: "Video direct-download link (e.g. Dropbox link ending in dl=1)"
+        required: true
+        type: string
+      image_url:
+        description: "Intro image direct-download link (optional)"
+        required: false
+        type: string
+      image_minutes:
+        description: "How long the intro image shows, in minutes"
+        required: false
+        default: "5"
+        type: string
+
+jobs:
+  stream:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Install ffmpeg
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y ffmpeg
+
+      - name: Stream
+        env:
+          STREAM_KEY: ${{ secrets.STREAM_KEY }}
+          VIDEO_URL: ${{ inputs.video_url }}
+          IMAGE_URL: ${{ inputs.image_url }}
+          IMAGE_MINUTES: ${{ inputs.image_minutes }}
+        run: |
+          set -e
+          if [ -z "$STREAM_KEY" ]; then
+            echo "STREAM_KEY secret is not set. Add it under repo Settings > Secrets and variables > Actions."
+            exit 1
+          fi
+          curl -L --fail -o video.mp4 "$VIDEO_URL"
+          LIST=list.txt
+          : > "$LIST"
+          if [ -n "$IMAGE_URL" ]; then
+            curl -L --fail -o image.jpg "$IMAGE_URL"
+            W=$(ffprobe -v error -select_streams v:0 -show_entries stream=width -of csv=p=0 video.mp4)
+            H=$(ffprobe -v error -select_streams v:0 -show_entries stream=height -of csv=p=0 video.mp4)
+            FR=$(ffprobe -v error -select_streams v:0 -show_entries stream=avg_frame_rate -of csv=p=0 video.mp4)
+            FPS=$(printf '%s' "$FR" | awk -F/ '{if ($2 > 0) printf "%d", $1/$2; else print 30}')
+            [ -z "$W" ] && W=1080
+            [ -z "$H" ] && H=1920
+            [ -z "$FPS" ] && FPS=30
+            AR=$(ffprobe -v error -select_streams a:0 -show_entries stream=sample_rate -of csv=p=0 video.mp4)
+            [ -z "$AR" ] && AR=44100
+            ffmpeg -y -loop 1 -i image.jpg -f lavfi -i "anullsrc=r=${AR}:cl=stereo" \
+              -t $((IMAGE_MINUTES * 60)) \
+              -vf "scale=${W}:${H}:force_original_aspect_ratio=decrease,pad=${W}:${H}:(ow-iw)/2:(oh-ih)/2,fps=${FPS},format=yuv420p" \
+              -c:v libx264 -preset veryfast -b:v 4500k -maxrate 4500k -bufsize 9000k \
+              -c:a aac -b:a 128k -shortest intro.mp4
+            printf "file '%s'\n" "$PWD/intro.mp4" >> "$LIST"
+          fi
+          printf "file '%s'\n" "$PWD/video.mp4" >> "$LIST"
+          ffmpeg -re -f concat -safe 0 -i "$LIST" -c copy -f flv "rtmps://a.rtmps.youtube.com/live2/$STREAM_KEY" || \
+          ffmpeg -re -i video.mp4 -c:v libx264 -preset veryfast -b:v 4500k -maxrate 4500k -bufsize 9000k -pix_fmt yuv420p -c:a aac -b:a 128k -f flv "rtmps://a.rtmps.youtube.com/live2/$STREAM_KEY"
