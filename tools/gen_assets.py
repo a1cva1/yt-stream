@@ -1,15 +1,19 @@
 #!/usr/bin/env python3
 """Generate the overlay artwork for the Sub Challenge stream (1080x1920).
 
+The animation IS the whole stream - there is no video underneath.
+The artwork is a full-screen transparent PNG: a heading at the top
+("SUBSCRIBE + COMMENT / to see YOUR name here!") and the big chat
+panel below it.
+
 Usage: gen_assets.py <WORKDIR>
 
 Creates in WORKDIR:
-  panel_plain.png - chat panel (title baked in), no keyboard
-  panel_kb.png    - same panel with the on-screen keyboard visible
+  panel_plain.png - heading + chat panel, no keyboard
+  panel_kb.png    - same, with the on-screen keyboard visible
   balloon.png     - party balloon sprite
   heart.png       - reaction sprite
   star.png        - reaction sprite
-All images are transparent PNGs, composited by ffmpeg.
 """
 import math
 import os
@@ -18,9 +22,11 @@ import sys
 from PIL import Image, ImageDraw, ImageFont
 
 W, H = 1080, 1920
-PANEL = (24, 1050, 1056, 1896)
+PANEL = (24, 560, 1056, 1896)
 FONT_BOLD = "/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf"
 FONT_REG = "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf"
+GOLD = (255, 197, 66, 255)
+WHITE = (255, 255, 255, 255)
 
 
 def font(path, size):
@@ -30,47 +36,55 @@ def font(path, size):
         return ImageFont.load_default()
 
 
+def centered(d, text, y, f, fill):
+    tw = d.textlength(text, font=f)
+    d.text(((W - tw) / 2, y), text, font=f, fill=fill)
+
+
 def draw_panel(with_keyboard):
     img = Image.new("RGBA", (W, H), (0, 0, 0, 0))
     d = ImageDraw.Draw(img)
-    x0, y0, x1, y1 = PANEL
+    # ---- heading (the call to action, top of the screen) ----
+    centered(d, "SUBSCRIBE + COMMENT", 110, font(FONT_BOLD, 62), GOLD)
+    centered(d, "to see YOUR name here!", 200, font(FONT_REG, 42), WHITE)
+    centered(d, "v", 285, font(FONT_BOLD, 40), GOLD)
+    # ---- chat panel ----
     d.rounded_rectangle(PANEL, radius=36, fill=(10, 12, 17, 230),
                         outline=(255, 255, 255, 55), width=3)
     # header: red live dot + title
-    d.ellipse([52, 1092, 78, 1118], fill=(255, 59, 48, 255))
-    d.text((94, 1078), "NEW SUBSCRIBERS", font=font(FONT_BOLD, 44),
-           fill=(255, 255, 255, 255))
+    d.ellipse([52, 602, 78, 628], fill=(255, 59, 48, 255))
+    d.text((94, 588), "NEW SUBSCRIBERS", font=font(FONT_BOLD, 44), fill=WHITE)
     # divider
-    d.line([48, 1150, 1032, 1150], fill=(255, 255, 255, 40), width=2)
+    d.line([48, 672, 1032, 672], fill=(255, 255, 255, 40), width=2)
     # chat input box
-    d.rounded_rectangle([48, 1496, 1032, 1584], radius=42,
+    d.rounded_rectangle([48, 1470, 1032, 1558], radius=42,
                         fill=(255, 255, 255, 24), outline=(255, 255, 255, 80),
                         width=2)
     if with_keyboard:
         rows = ["QWERTYUIOP", "ASDFGHJKL", "ZXCVBNM"]
-        y = 1620
+        y = 1596
         for row in rows:
             n = len(row)
             gap = 8
             kw = (984 - (n - 1) * gap) / n
             for i, ch in enumerate(row):
                 kx = 48 + i * (kw + gap)
-                d.rounded_rectangle([kx, y, kx + kw, y + 56], radius=10,
+                d.rounded_rectangle([kx, y, kx + kw, y + 54], radius=10,
                                     fill=(38, 43, 52, 255),
                                     outline=(255, 255, 255, 35), width=1)
-                f = font(FONT_REG, 30)
+                f = font(FONT_REG, 29)
                 tw = d.textlength(ch, font=f)
                 d.text((kx + (kw - tw) / 2, y + 11), ch, font=f,
                        fill=(210, 218, 228, 255))
-            y += 68
+            y += 66
         # space bar row
-        d.rounded_rectangle([248, y, 832, y + 52], radius=10,
+        d.rounded_rectangle([248, y, 832, y + 50], radius=10,
                             fill=(38, 43, 52, 255),
                             outline=(255, 255, 255, 35), width=1)
         f = font(FONT_REG, 24)
         label = "S P A C E"
         tw = d.textlength(label, font=f)
-        d.text((540 - tw / 2, y + 13), label, font=f,
+        d.text((540 - tw / 2, y + 12), label, font=f,
                fill=(160, 170, 182, 255))
     return img
 
