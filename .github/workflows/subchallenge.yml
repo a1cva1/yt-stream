@@ -3,10 +3,6 @@ name: Sub Challenge Stream
 on:
   workflow_dispatch:
     inputs:
-      video_url:
-        description: "Video link (intro already inside the video). Google Drive share link or Dropbox dl=1 link both work"
-        required: true
-        type: string
       channel_id:
         description: "Your YouTube channel ID (starts with UC) - used to read the live chat for subscriber names"
         required: true
@@ -26,27 +22,13 @@ jobs:
           sudo apt-get install -y ffmpeg fonts-dejavu-core
           python3 -m pip install -q chat-downloader pillow
 
-      - name: Download the video
-        env:
-          VIDEO_URL: ${{ inputs.video_url }}
-        run: |
-          set -e
-          if echo "$VIDEO_URL" | grep -q "drive.google.com"; then
-            echo "Google Drive link detected - downloading with gdown..."
-            python3 -m pip install -q gdown
-            python3 -m gdown --fuzzy "$VIDEO_URL" -O video.mp4
-          else
-            curl -L --fail -o video.mp4 "$VIDEO_URL"
-          fi
-          ls -la video.mp4
-
       - name: Build overlay artwork
         run: |
           mkdir -p work
           python3 tools/gen_assets.py work
           ls -la work
 
-      - name: Stream with subscriber-name overlay
+      - name: Stream the animation (it IS the video - no video file needed)
         env:
           STREAM_KEY: ${{ secrets.STREAM_KEY }}
           CHANNEL_ID: ${{ inputs.channel_id }}
@@ -57,31 +39,33 @@ jobs:
             exit 1
           fi
           FONT=/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf
-          VF="[0:v]scale=1080:1920:force_original_aspect_ratio=increase,crop=1080:1920,fps=30,setsar=1[base];[1:v]format=rgba[pp];[2:v]format=rgba[pk];[base][pp]overlay=0:0:enable='not(between(mod(t,8),0,3.4))'[v1];[v1][pk]overlay=0:0:enable='between(mod(t,8),0,3.4)'[v2];[3:v]split=3[ba][bb][bc];[v2][ba]overlay=x='660+16*sin(5*(mod(t,8)-3.4))':y='1010-(mod(t,8)-3.4)*205':enable='between(mod(t,8),3.4,5.6)'[v3];[v3][bb]overlay=x='800+14*sin(6*(mod(t,8)-3.4)+1)':y='1010-(mod(t,8)-3.4)*235':enable='between(mod(t,8),3.4,5.6)'[v4];[v4][bc]overlay=x='925+18*sin(4*(mod(t,8)-3.4)+2)':y='1010-(mod(t,8)-3.4)*185':enable='between(mod(t,8),3.4,5.6)'[v5];[v5][4:v]overlay=x=30:y='1030-mod(t*80,640)'[v6];[v6][5:v]overlay=x=112:y='1030-mod((t+3)*62,640)'[v7];[v7]drawtext=fontfile=$FONT:textfile=work/count.txt:reload=1:fontsize=46:fontcolor=0xFFC542:x=1080-text_w-58:y=1080[vc];[vc]drawtext=fontfile=$FONT:textfile=work/msgs.txt:reload=1:fontsize=40:fontcolor=white:line_spacing=22:x=60:y=1176[vm];[vm]drawtext=fontfile=$FONT:textfile=work/typed.txt:reload=1:fontsize=40:fontcolor=white:x=80:y=1522:enable='between(mod(t,8),0,3.4)'[vout]"
+          VF="[0:v]fps=30,setsar=1[base];[1:v]format=rgba[pp];[2:v]format=rgba[pk];[base][pp]overlay=0:0:enable='not(between(mod(t,8),0,3.4))'[v1];[v1][pk]overlay=0:0:enable='between(mod(t,8),0,3.4)'[v2];[3:v]split=3[ba][bb][bc];[v2][ba]overlay=x='660+16*sin(5*(mod(t,8)-3.4))':y='540-(mod(t,8)-3.4)*190':enable='between(mod(t,8),3.4,5.6)'[v3];[v3][bb]overlay=x='800+14*sin(6*(mod(t,8)-3.4)+1)':y='540-(mod(t,8)-3.4)*215':enable='between(mod(t,8),3.4,5.6)'[v4];[v4][bc]overlay=x='925+18*sin(4*(mod(t,8)-3.4)+2)':y='540-(mod(t,8)-3.4)*170':enable='between(mod(t,8),3.4,5.6)'[v5];[v5][4:v]overlay=x=26:y='580-mod(t*70,500)'[v6];[v6][5:v]overlay=x=972:y='580-mod((t+2.5)*58,500)'[v7];[v7]drawtext=fontfile=$FONT:textfile=work/count.txt:reload=1:fontsize=46:fontcolor=0xFFC542:x=1080-text_w-58:y=590[vc];[vc]drawtext=fontfile=$FONT:textfile=work/msgs.txt:reload=1:fontsize=40:fontcolor=white:line_spacing=22:x=60:y=706[vm];[vm]drawtext=fontfile=$FONT:textfile=work/typed.txt:reload=1:fontsize=40:fontcolor=white:x=80:y=1492:enable='between(mod(t,8),0,3.4)'[vout]"
+          AF="[6:a]aresample=44100[sil];aevalsrc=exprs='0.25*sin(2*PI*430*(mod(t,8)-3.4))*exp(-22*(mod(t,8)-3.4))*between(mod(t,8),3.4,3.9)':s=44100[pop];[pop]pan=stereo|c0=c0|c1=c0[pops];[sil][pops]amix=inputs=2:duration=first:weights='1 0.9'[aout]"
           echo "Starting name collector for channel $CHANNEL_ID ..."
           python3 tools/chat_names.py "$CHANNEL_ID" work &
           CHAT_PID=$!
           sleep 2
-          echo "Going live (9:16 with overlay)..."
-          ffmpeg -re -i video.mp4 \
-            -loop 1 -framerate 30 -i work/panel_plain.png \
-            -loop 1 -framerate 30 -i work/panel_kb.png \
-            -loop 1 -framerate 30 -i work/balloon.png \
-            -loop 1 -framerate 30 -i work/heart.png \
-            -loop 1 -framerate 30 -i work/star.png \
-            -filter_complex "$VF;[0:a]aresample=44100[au];aevalsrc=exprs='0.25*sin(2*PI*430*(mod(t,8)-3.4))*exp(-22*(mod(t,8)-3.4))*between(mod(t,8),3.4,3.9)':s=44100[pop];[pop]pan=stereo|c0=c0|c1=c0[pops];[au][pops]amix=inputs=2:duration=first:weights='1 0.9'[aout]" \
-            -map "[vout]" -map "[aout]" \
-            -c:v libx264 -preset veryfast -b:v 6800k -maxrate 6800k -bufsize 13600k -pix_fmt yuv420p \
-            -c:a aac -b:a 128k -shortest -f flv "rtmps://a.rtmps.youtube.com/live2/$STREAM_KEY" || \
-          ffmpeg -re -i video.mp4 \
+          echo "Going live (9:16 animation stream)..."
+          ffmpeg -re -f lavfi -i "gradients=s=1080x1920:c0=0x1B2A4A:c1=0x3B1D5E:c2=0x0F5132:c3=0x131022:speed=0.02" \
             -loop 1 -framerate 30 -i work/panel_plain.png \
             -loop 1 -framerate 30 -i work/panel_kb.png \
             -loop 1 -framerate 30 -i work/balloon.png \
             -loop 1 -framerate 30 -i work/heart.png \
             -loop 1 -framerate 30 -i work/star.png \
             -f lavfi -i anullsrc=r=44100:cl=stereo \
-            -filter_complex "$VF" \
-            -map "[vout]" -map 6:a \
+            -filter_complex "$VF;$AF" \
+            -map "[vout]" -map "[aout]" \
             -c:v libx264 -preset veryfast -b:v 6800k -maxrate 6800k -bufsize 13600k -pix_fmt yuv420p \
-            -c:a aac -b:a 128k -shortest -f flv "rtmps://a.rtmps.youtube.com/live2/$STREAM_KEY"
+            -c:a aac -b:a 128k -f flv "rtmps://a.rtmps.youtube.com/live2/$STREAM_KEY" || \
+          ffmpeg -re -f lavfi -i "color=c=0x101A30:s=1080x1920:r=30" \
+            -loop 1 -framerate 30 -i work/panel_plain.png \
+            -loop 1 -framerate 30 -i work/panel_kb.png \
+            -loop 1 -framerate 30 -i work/balloon.png \
+            -loop 1 -framerate 30 -i work/heart.png \
+            -loop 1 -framerate 30 -i work/star.png \
+            -f lavfi -i anullsrc=r=44100:cl=stereo \
+            -filter_complex "$VF;$AF" \
+            -map "[vout]" -map "[aout]" \
+            -c:v libx264 -preset veryfast -b:v 6800k -maxrate 6800k -bufsize 13600k -pix_fmt yuv420p \
+            -c:a aac -b:a 128k -f flv "rtmps://a.rtmps.youtube.com/live2/$STREAM_KEY"
           kill $CHAT_PID 2>/dev/null || true
