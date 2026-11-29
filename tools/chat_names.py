@@ -5,7 +5,7 @@ Usage: chat_names.py <CHANNEL_ID> <WORKDIR>
 
 Writes three files into WORKDIR, which ffmpeg reads live (drawtext reload=1):
   typed.txt  - the name currently being "typed" into the chat box
-  msgs.txt   - the last 5 posted messages (oldest first, newest at bottom)
+  msgs.txt   - the last 7 posted messages (oldest first, newest at bottom)
   count.txt  - how many names have been shown this stream
 
 Cycle (8 seconds, synced with the ffmpeg overlay expressions):
@@ -127,7 +127,7 @@ def main():
     t = threading.Thread(target=chat_collector, args=(channel_id,), daemon=True)
     t.start()
 
-    shown = deque(maxlen=5)
+    shown = deque(maxlen=7)
     count = 0
     cta_i = 0
     t0 = time.time()
