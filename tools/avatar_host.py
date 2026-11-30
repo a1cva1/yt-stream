@@ -207,6 +207,32 @@ def feeder_thread(fifo_path, audio_q):
 
 
 # ---------------------------------------------------------------- gemini
+def build_config(types, level, name, voice, handle):
+    """Live config by level. If a session dies instantly, the caller
+    retries with a simpler level:
+      0 = full (compression + resumption + transcription)
+      1 = no compression / resumption (transcription kept)
+      2 = minimal (voice only)"""
+    kwargs = dict(
+        response_modalities=["AUDIO"],
+        system_instruction=PERSONA.format(name=name),
+        speech_config=types.SpeechConfig(
+            voice_config=types.VoiceConfig(
+                prebuilt_voice_config=types.PrebuiltVoiceConfig(
+                    voice_name=voice))),
+    )
+    if level <= 1:
+        kwargs["output_audio_transcription"] = \
+            types.AudioTranscriptionConfig()
+    if level == 0:
+        kwargs["context_window_compression"] = \
+            types.ContextWindowCompressionConfig(
+                sliding_window=types.SlidingWindow(target_tokens=8000))
+        kwargs["session_resumption"] = types.SessionResumptionConfig(
+            handle=handle)
+    return types.LiveConnectConfig(**kwargs)
+
+
 async def run_avatar(channel_id, workdir, video_hint=None):
     from google import genai
     from google.genai import types
@@ -236,6 +262,8 @@ async def run_avatar(channel_id, workdir, video_hint=None):
 
     handle = None
     handle_combo = None
+    level = 0
+    session_started = 0.0
     invite_i = 0
     last_answer = time.time()
 
@@ -248,26 +276,16 @@ async def run_avatar(channel_id, workdir, video_hint=None):
             client = genai.Client(
                 api_key=api_key, http_options={"api_version": version})
             for model in MODELS:
-                use_handle = handle if handle_combo == (version, model) \
+                use_handle = handle if (level == 0 and
+                                        handle_combo == (version, model)) \
                     else None
                 try:
-                    cfg = types.LiveConnectConfig(
-                        response_modalities=["AUDIO"],
-                        system_instruction=PERSONA.format(name=name),
-                        speech_config=types.SpeechConfig(
-                            voice_config=types.VoiceConfig(
-                                prebuilt_voice_config=types.PrebuiltVoiceConfig(
-                                    voice_name=voice))),
-                        output_audio_transcription=types.AudioTranscriptionConfig(),
-                        context_window_compression=types.ContextWindowCompressionConfig(
-                            sliding_window=types.SlidingWindow(target_tokens=8000)),
-                        session_resumption=types.SessionResumptionConfig(
-                            handle=use_handle),
-                    )
+                    cfg = build_config(types, level, name, voice, use_handle)
                     session = await client.aio.live.connect(
                         model=model, config=cfg).__aenter__()
                     model_used = model
                     handle_combo = (version, model)
+                    session_started = time.time()
                     break
                 except Exception as e:
                     print("[gemini] connect failed on", model, "via",
@@ -278,7 +296,7 @@ async def run_avatar(channel_id, workdir, video_hint=None):
             await asyncio.sleep(30)
             continue
         print("[gemini] live session up on", model_used, "via",
-              handle_combo[0], flush=True)
+              handle_combo[0], "config level", level, flush=True)
 
         state = {"speaking": False, "transcript": ""}
 
@@ -344,6 +362,10 @@ async def run_avatar(channel_id, workdir, video_hint=None):
                 await session.close()
             except Exception:
                 pass
+        if time.time() - session_started < 15 and level < 2:
+            level += 1
+            print("[gemini] session died fast; dropping to config level",
+                  level, flush=True)
         print("[gemini] reconnecting in 5s (resumption handle kept)",
               flush=True)
         await asyncio.sleep(5)
