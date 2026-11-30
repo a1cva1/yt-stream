@@ -12,6 +12,10 @@ on:
         required: false
         default: "MR. MASK"
         type: string
+      video_url:
+        description: "Optional: the live video link (youtube.com/watch?v=...) - needed for UNLISTED test streams"
+        required: false
+        type: string
 
 jobs:
   stream:
@@ -39,6 +43,7 @@ jobs:
           GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
           CHANNEL_ID: ${{ inputs.channel_id }}
           AVATAR_NAME: ${{ inputs.avatar_name }}
+          VIDEO_URL: ${{ inputs.video_url }}
         run: |
           set -e
           if [ -z "$STREAM_KEY" ]; then
@@ -52,7 +57,7 @@ jobs:
           FONT=/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf
           VF="[0:v]fps=30,setsar=1[bg];[1:v]format=rgba[ao];[2:v]format=rgba[ac];[bg][ao]overlay=x='6*sin(t*0.6)':y='5*sin(t*0.9)'[v1];[v1][ac]overlay=x='6*sin(t*0.6)':y='5*sin(t*0.9)':enable='between(mod(t,3.7),0,0.12)'[v2];[3:a]asplit=2[a1][a2];[a1]showwaves=s=880x110:mode=line:colors=0xFFC542:rate=30[wv];[v2][wv]overlay=x='(W-w)/2':y=1745[v3];[v3]drawtext=fontfile=$FONT:text='$AVATAR_NAME':fontsize=58:fontcolor=0xFFC542:x=(1080-text_w)/2:y=80[vn];[vn]drawtext=fontfile=$FONT:textfile=work/question.txt:reload=1:fontsize=38:fontcolor=white:box=1:boxcolor=black@0.55:boxborderw=18:x=(1080-text_w)/2:y=170[vq];[vq]drawtext=fontfile=$FONT:textfile=work/subtitle.txt:reload=1:fontsize=40:fontcolor=white:box=1:boxcolor=black@0.55:boxborderw=18:x=(1080-text_w)/2:y=1470[vout];[a2]aresample=44100[aout]"
           echo "Starting avatar host for channel $CHANNEL_ID ..."
-          python3 tools/avatar_host.py "$CHANNEL_ID" work &
+          python3 tools/avatar_host.py "$CHANNEL_ID" work "$VIDEO_URL" &
           HOST_PID=$!
           sleep 6
           [ -f work/question.txt ] || echo "Ask me anything in the chat!" > work/question.txt
