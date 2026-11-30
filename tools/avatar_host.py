@@ -12,7 +12,10 @@ Pipeline:
          question.txt  - the question currently being answered
          subtitle.txt  - the avatar's spoken answer (transcript)
 
-Usage: avatar_host.py <CHANNEL_ID> <WORKDIR>
+Usage: avatar_host.py <CHANNEL_ID> <WORKDIR> [VIDEO_URL_OR_ID]
+       The optional video link/ID points the chat reader straight at the
+       live video - needed for UNLISTED streams, which the channel /live
+       page does not show. Without it the live is found via the channel.
 Env:   GEMINI_API_KEY (required), AVATAR_NAME (default "MR. MASK"),
        VOICE_NAME (default "Charon")
 """
@@ -29,7 +32,10 @@ from chat_downloader import ChatDownloader
 
 # ---------------------------------------------------------------- config
 MODELS = ["gemini-3.8-live", "gemini-3.1-flash-live-preview",
-          "gemini-2.5-flash-live"]
+          "gemini-2.5-flash-native-audio-preview-12-2025"]
+# The Live endpoint rejects a model with HTTP 404 when it is not served
+# on the API version the client used, so every version is tried.
+API_VERSIONS = ["v1beta", "v1alpha", "v1"]
 SAMPLE_RATE = 24000          # Gemini Live outputs 24 kHz s16le mono PCM
 CHUNK = SAMPLE_RATE * 2 // 10  # 100 ms of audio in bytes
 MAX_QUESTION_CHARS = 200
@@ -109,8 +115,21 @@ def wrap(text, width, max_lines):
 
 
 # ---------------------------------------------------------------- chat
-def chat_thread(channel_id, loop, queue):
-    video_id = None
+def extract_video_id(text):
+    if not text:
+        return None
+    m = re.search(r"(?:watch\?v=|youtu\.be/|/live/)([\w-]{11})", text)
+    if m:
+        return m.group(1)
+    if re.fullmatch(r"[\w-]{11}", text.strip()):
+        return text.strip()
+    return None
+
+
+def chat_thread(channel_id, loop, queue, video_hint=None):
+    video_id = extract_video_id(video_hint)
+    if video_id:
+        print("[chat] using given video:", video_id, flush=True)
     while video_id is None:
         try:
             video_id, live = find_live_video_id(channel_id)
@@ -119,6 +138,8 @@ def chat_thread(channel_id, loop, queue):
         except Exception as e:
             print("[chat] lookup failed:", e, flush=True)
         if video_id is None:
+            print("[chat] waiting for the channel to go live...",
+                  flush=True)
             time.sleep(20)
     print("[chat] live video:", video_id, flush=True)
     url = "https://www.youtube.com/watch?v=%s" % video_id
@@ -186,7 +207,7 @@ def feeder_thread(fifo_path, audio_q):
 
 
 # ---------------------------------------------------------------- gemini
-async def run_avatar(channel_id, workdir):
+async def run_avatar(channel_id, workdir, video_hint=None):
     from google import genai
     from google.genai import types
 
@@ -207,46 +228,57 @@ async def run_avatar(channel_id, workdir):
     questions = asyncio.Queue(maxsize=QUEUE_MAX)
     audio_q = _queue.Queue(maxsize=200)
     threading.Thread(target=chat_thread,
-                     args=(channel_id, loop, questions), daemon=True).start()
+                     args=(channel_id, loop, questions, video_hint),
+                     daemon=True).start()
     threading.Thread(target=feeder_thread,
                      args=(os.path.join(workdir, "audio.pcm"), audio_q),
                      daemon=True).start()
 
-    client = genai.Client(api_key=api_key)
     handle = None
+    handle_combo = None
     invite_i = 0
     last_answer = time.time()
 
     while True:
         session = None
         model_used = None
-        for model in MODELS:
-            try:
-                cfg = types.LiveConnectConfig(
-                    response_modalities=["AUDIO"],
-                    system_instruction=PERSONA.format(name=name),
-                    speech_config=types.SpeechConfig(
-                        voice_config=types.VoiceConfig(
-                            prebuilt_voice_config=types.PrebuiltVoiceConfig(
-                                voice_name=voice))),
-                    output_audio_transcription=types.AudioTranscriptionConfig(),
-                    context_window_compression=types.ContextWindowCompressionConfig(
-                        sliding_window=types.SlidingWindow(target_tokens=8000)),
-                    session_resumption=types.SessionResumptionConfig(
-                        handle=handle),
-                )
-                session = await client.aio.live.connect(
-                    model=model, config=cfg).__aenter__()
-                model_used = model
+        for version in API_VERSIONS:
+            if session is not None:
                 break
-            except Exception as e:
-                print("[gemini] connect failed on", model, ":", e, flush=True)
-                session = None
+            client = genai.Client(
+                api_key=api_key, http_options={"api_version": version})
+            for model in MODELS:
+                use_handle = handle if handle_combo == (version, model) \
+                    else None
+                try:
+                    cfg = types.LiveConnectConfig(
+                        response_modalities=["AUDIO"],
+                        system_instruction=PERSONA.format(name=name),
+                        speech_config=types.SpeechConfig(
+                            voice_config=types.VoiceConfig(
+                                prebuilt_voice_config=types.PrebuiltVoiceConfig(
+                                    voice_name=voice))),
+                        output_audio_transcription=types.AudioTranscriptionConfig(),
+                        context_window_compression=types.ContextWindowCompressionConfig(
+                            sliding_window=types.SlidingWindow(target_tokens=8000)),
+                        session_resumption=types.SessionResumptionConfig(
+                            handle=use_handle),
+                    )
+                    session = await client.aio.live.connect(
+                        model=model, config=cfg).__aenter__()
+                    model_used = model
+                    handle_combo = (version, model)
+                    break
+                except Exception as e:
+                    print("[gemini] connect failed on", model, "via",
+                          version, ":", e, flush=True)
+                    session = None
         if session is None:
             print("[gemini] no model reachable, retry in 30s", flush=True)
             await asyncio.sleep(30)
             continue
-        print("[gemini] live session up on", model_used, flush=True)
+        print("[gemini] live session up on", model_used, "via",
+              handle_combo[0], flush=True)
 
         state = {"speaking": False, "transcript": ""}
 
@@ -320,11 +352,12 @@ async def run_avatar(channel_id, workdir):
 def main():
     channel_id = sys.argv[1]
     workdir = sys.argv[2] if len(sys.argv) > 2 else "work"
+    video_hint = sys.argv[3] if len(sys.argv) > 3 else None
     os.makedirs(workdir, exist_ok=True)
     fifo = os.path.join(workdir, "audio.pcm")
     if not os.path.exists(fifo):
         os.mkfifo(fifo)
-    asyncio.run(run_avatar(channel_id, workdir))
+    asyncio.run(run_avatar(channel_id, workdir, video_hint))
 
 
 if __name__ == "__main__":
