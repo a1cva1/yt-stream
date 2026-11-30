@@ -142,13 +142,22 @@ def chat_thread(channel_id, loop, queue, video_hint=None):
                   flush=True)
             time.sleep(20)
     print("[chat] live video:", video_id, flush=True)
-    url = "https://www.youtube.com/watch?v=%s" % video_id
+    # chat-downloader sometimes cannot parse the watch page ("Unable to
+    # parse initial video data"); the popout live_chat page parses
+    # differently, so rotate through the forms until one works.
+    targets = [
+        "https://www.youtube.com/live_chat?is_popout=1&v=%s" % video_id,
+        "https://www.youtube.com/watch?v=%s" % video_id,
+        video_id,
+    ]
+    ti = 0
     downloader = ChatDownloader()
     last_user = {}
     seen = set()
     while True:
         try:
-            chat = downloader.get_chat(url, message_groups=["messages"])
+            chat = downloader.get_chat(targets[ti % len(targets)],
+                                       message_groups=["messages"])
             for msg in chat:
                 if msg.get("message_type") != "text_message":
                     continue
@@ -167,7 +176,9 @@ def chat_thread(channel_id, loop, queue, video_hint=None):
                 loop.call_soon_threadsafe(
                     lambda a=author, t=q: _offer(queue, a, t))
         except Exception as e:
-            print("[chat] error, retrying:", e, flush=True)
+            print("[chat] error on", targets[ti % len(targets)], ":", e,
+                  flush=True)
+            ti += 1
             time.sleep(10)
 
 
@@ -212,7 +223,10 @@ def build_config(types, level, name, voice, handle):
     retries with a simpler level:
       0 = full (compression + resumption + transcription)
       1 = no compression / resumption (transcription kept)
-      2 = minimal (voice only)"""
+      2 = no transcription (voice + persona kept)
+      3 = bare (audio modality only)"""
+    if level >= 3:
+        return types.LiveConnectConfig(response_modalities=["AUDIO"])
     kwargs = dict(
         response_modalities=["AUDIO"],
         system_instruction=PERSONA.format(name=name),
@@ -298,7 +312,7 @@ async def run_avatar(channel_id, workdir, video_hint=None):
         print("[gemini] live session up on", model_used, "via",
               handle_combo[0], "config level", level, flush=True)
 
-        state = {"speaking": False, "transcript": ""}
+        state = {"speaking": False, "transcript": "", "died_at": None}
 
         async def receiver():
             nonlocal handle
@@ -325,12 +339,13 @@ async def run_avatar(channel_id, workdir, video_hint=None):
                             handle = sru.new_handle
                     await asyncio.sleep(0.05)
             except Exception as e:
+                state["died_at"] = time.time()
                 print("[gemini] receiver ended:", e, flush=True)
 
         recv_task = asyncio.create_task(receiver())
         try:
             while not recv_task.done():
-                timeout = IDLE_INVITE_S if not state["speaking"] else 5
+                timeout = 5  # short slices: notice a dead session fast
                 try:
                     author, qtext = await asyncio.wait_for(
                         questions.get(), timeout=timeout)
@@ -362,7 +377,8 @@ async def run_avatar(channel_id, workdir, video_hint=None):
                 await session.close()
             except Exception:
                 pass
-        if time.time() - session_started < 15 and level < 2:
+        end_t = state.get("died_at") or time.time()
+        if end_t - session_started < 15 and level < 3:
             level += 1
             print("[gemini] session died fast; dropping to config level",
                   level, flush=True)
