@@ -3,10 +3,6 @@ name: Avatar Live Stream
 on:
   workflow_dispatch:
     inputs:
-      channel_id:
-        description: "Your YouTube channel ID (starts with UC) - used to read the live chat"
-        required: true
-        type: string
       avatar_name:
         description: "The avatar's on-screen name"
         required: false
@@ -41,7 +37,7 @@ jobs:
         env:
           STREAM_KEY: ${{ secrets.STREAM_KEY }}
           GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
-          CHANNEL_ID: ${{ inputs.channel_id }}
+          CHANNEL_ID: ${{ secrets.CHANNEL_ID }}
           AVATAR_NAME: ${{ inputs.avatar_name }}
           VIDEO_URL: ${{ inputs.video_url }}
         run: |
@@ -52,6 +48,10 @@ jobs:
           fi
           if [ -z "$GEMINI_API_KEY" ]; then
             echo "GEMINI_API_KEY secret is not set. Add it under repo Settings > Secrets and variables > Actions."
+            exit 1
+          fi
+          if [ -z "$CHANNEL_ID" ]; then
+            echo "CHANNEL_ID secret is not set. Add it under repo Settings > Secrets and variables > Actions."
             exit 1
           fi
           FONT=/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf
