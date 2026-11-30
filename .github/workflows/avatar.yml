@@ -1,0 +1,77 @@
+name: Avatar Live Stream
+
+on:
+  workflow_dispatch:
+    inputs:
+      channel_id:
+        description: "Your YouTube channel ID (starts with UC) - used to read the live chat"
+        required: true
+        type: string
+      avatar_name:
+        description: "The avatar's on-screen name"
+        required: false
+        default: "MR. MASK"
+        type: string
+
+jobs:
+  stream:
+    runs-on: ubuntu-latest
+    timeout-minutes: 350
+    steps:
+      - name: Checkout repo (for tools/)
+        uses: actions/checkout@v4
+
+      - name: Install ffmpeg, fonts and Python tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y ffmpeg fonts-dejavu-core
+          python3 -m pip install -q chat-downloader pillow google-genai
+
+      - name: Build avatar artwork
+        run: |
+          mkdir -p work
+          python3 tools/gen_avatar.py work
+          ls -la work
+
+      - name: Run the AI avatar live stream
+        env:
+          STREAM_KEY: ${{ secrets.STREAM_KEY }}
+          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+          CHANNEL_ID: ${{ inputs.channel_id }}
+          AVATAR_NAME: ${{ inputs.avatar_name }}
+        run: |
+          set -e
+          if [ -z "$STREAM_KEY" ]; then
+            echo "STREAM_KEY secret is not set."
+            exit 1
+          fi
+          if [ -z "$GEMINI_API_KEY" ]; then
+            echo "GEMINI_API_KEY secret is not set. Add it under repo Settings > Secrets and variables > Actions."
+            exit 1
+          fi
+          FONT=/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf
+          VF="[0:v]fps=30,setsar=1[bg];[1:v]format=rgba[ao];[2:v]format=rgba[ac];[bg][ao]overlay=x='6*sin(t*0.6)':y='5*sin(t*0.9)'[v1];[v1][ac]overlay=x='6*sin(t*0.6)':y='5*sin(t*0.9)':enable='between(mod(t,3.7),0,0.12)'[v2];[3:a]asplit=2[a1][a2];[a1]showwaves=s=880x110:mode=line:colors=0xFFC542:rate=30[wv];[v2][wv]overlay=x='(W-w)/2':y=1745[v3];[v3]drawtext=fontfile=$FONT:text='$AVATAR_NAME':fontsize=58:fontcolor=0xFFC542:x=(1080-text_w)/2:y=80[vn];[vn]drawtext=fontfile=$FONT:textfile=work/question.txt:reload=1:fontsize=38:fontcolor=white:box=1:boxcolor=black@0.55:boxborderw=18:x=(1080-text_w)/2:y=170[vq];[vq]drawtext=fontfile=$FONT:textfile=work/subtitle.txt:reload=1:fontsize=40:fontcolor=white:box=1:boxcolor=black@0.55:boxborderw=18:x=(1080-text_w)/2:y=1470[vout];[a2]aresample=44100[aout]"
+          echo "Starting avatar host for channel $CHANNEL_ID ..."
+          python3 tools/avatar_host.py "$CHANNEL_ID" work &
+          HOST_PID=$!
+          sleep 6
+          [ -f work/question.txt ] || echo "Ask me anything in the chat!" > work/question.txt
+          [ -f work/subtitle.txt ] || touch work/subtitle.txt
+          echo "Going live (avatar stream)..."
+          ffmpeg -re -f lavfi -i "gradients=s=1080x1920:c0=0x1B2A4A:c1=0x3B1D5E:c2=0x0F5132:c3=0x131022:speed=0.02" \
+            -loop 1 -framerate 30 -i work/avatar_open.png \
+            -loop 1 -framerate 30 -i work/avatar_closed.png \
+            -f s16le -ar 24000 -ac 1 -i work/audio.pcm \
+            -filter_complex "$VF" \
+            -map "[vout]" -map "[aout]" \
+            -c:v libx264 -preset veryfast -b:v 6800k -maxrate 6800k -bufsize 13600k -pix_fmt yuv420p \
+            -c:a aac -b:a 128k -f flv "rtmps://a.rtmps.youtube.com/live2/$STREAM_KEY" || \
+          ffmpeg -re -f lavfi -i "color=c=0x101A30:s=1080x1920:r=30" \
+            -loop 1 -framerate 30 -i work/avatar_open.png \
+            -loop 1 -framerate 30 -i work/avatar_closed.png \
+            -f s16le -ar 24000 -ac 1 -i work/audio.pcm \
+            -filter_complex "$VF" \
+            -map "[vout]" -map "[aout]" \
+            -c:v libx264 -preset veryfast -b:v 6800k -maxrate 6800k -bufsize 13600k -pix_fmt yuv420p \
+            -c:a aac -b:a 128k -f flv "rtmps://a.rtmps.youtube.com/live2/$STREAM_KEY"
+          kill $HOST_PID 2>/dev/null || true
