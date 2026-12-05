@@ -92,16 +92,34 @@ jobs:
             exit 1
           fi
           echo "Downloaded $i video(s)."
+          BEST=""; BESTA=0
+          for f in parts/v*.mp4; do
+            read VW VH <<< $(ffprobe -v error -select_streams v:0 -show_entries stream=width,height -of csv=p=0 "$f" | tr ',' ' ')
+            if [ -n "$VW" ] && [ -n "$VH" ]; then
+              A=$((VW*VH))
+              if [ "$A" -gt "$BESTA" ]; then BESTA=$A; BEST="${VW}x${VH}"; fi
+            fi
+          done
+          if [ -n "$BEST" ]; then
+            BW=${BEST%x*}; BH=${BEST#*x}
+            if [ "$FORMAT" = "short" ] && [ "$BH" -gt "$BW" ] && [ "$BW" -le 1080 ] && [ "$BH" -le 1920 ]; then W=$((BW/2*2)); H=$((BH/2*2)); fi
+            if [ "$FORMAT" != "short" ] && [ "$BW" -gt "$BH" ] && [ "$BW" -le 1920 ] && [ "$BH" -le 1080 ]; then W=$((BW/2*2)); H=$((BH/2*2)); fi
+          fi
+          echo "Canvas after source check: ${W}x${H}"
           for f in parts/v*.mp4; do
             base=$(basename "$f")
             echo "Video info for $base:"
             ffprobe -v error -show_entries stream=codec_name,width,height -of csv "$f" || true
             HAS_AUDIO=$(ffprobe -v error -select_streams a -show_entries stream=index -of csv=p=0 "$f" | head -1)
-            echo "Normalizing $base to ${W}x${H} (same format as the other parts, so joins cannot stall)..."
-            if [ -n "$HAS_AUDIO" ]; then
-              ffmpeg -y -i "$f" -vf "scale=$W:$H:force_original_aspect_ratio=decrease,pad=$W:$H:(ow-iw)/2:(oh-ih)/2,fps=30,format=yuv420p" -c:v libx264 -preset veryfast -b:v 4500k -maxrate 4500k -bufsize 9000k -c:a aac -b:a 128k -ar 44100 "norm/$base" || { echo "Normalize failed for $base - using the original file."; cp "$f" "norm/$base"; }
+            VINFO=$(ffprobe -v error -select_streams v:0 -show_entries stream=codec_name,width,height,avg_frame_rate -of csv=p=0 "$f")
+            FPSV=$(echo "$VINFO" | awk -F, '{split($4,a,"/"); if (a[2]>0) printf "%d", a[1]/a[2]+0.5; else print 0}')
+            if echo "$VINFO" | grep -q "^h264,$W,$H," && [ "$FPSV" -ge 29 ] && [ "$FPSV" -le 31 ] && [ -n "$HAS_AUDIO" ]; then
+              echo "$base already matches the target format - no conversion needed."
+              cp "$f" "norm/$base"
+            elif [ -n "$HAS_AUDIO" ]; then
+              ffmpeg -y -i "$f" -vf "scale=$W:$H:force_original_aspect_ratio=decrease,pad=$W:$H:(ow-iw)/2:(oh-ih)/2,fps=30,format=yuv420p" -c:v libx264 -preset superfast -b:v 4500k -maxrate 4500k -bufsize 9000k -c:a aac -b:a 128k -ar 44100 "norm/$base" || { echo "Normalize failed for $base - using the original file."; cp "$f" "norm/$base"; }
             else
-              ffmpeg -y -i "$f" -f lavfi -i anullsrc=channel_layout=stereo:sample_rate=44100 -vf "scale=$W:$H:force_original_aspect_ratio=decrease,pad=$W:$H:(ow-iw)/2:(oh-ih)/2,fps=30,format=yuv420p" -c:v libx264 -preset veryfast -b:v 4500k -maxrate 4500k -bufsize 9000k -c:a aac -b:a 128k -ar 44100 -shortest "norm/$base" || { echo "Normalize failed for $base - using the original file."; cp "$f" "norm/$base"; }
+              ffmpeg -y -i "$f" -f lavfi -i anullsrc=channel_layout=stereo:sample_rate=44100 -vf "scale=$W:$H:force_original_aspect_ratio=decrease,pad=$W:$H:(ow-iw)/2:(oh-ih)/2,fps=30,format=yuv420p" -c:v libx264 -preset superfast -b:v 4500k -maxrate 4500k -bufsize 9000k -c:a aac -b:a 128k -ar 44100 -shortest "norm/$base" || { echo "Normalize failed for $base - using the original file."; cp "$f" "norm/$base"; }
             fi
             ls -la "norm/$base"
           done
@@ -192,12 +210,12 @@ jobs:
             VF="drawtext=fontfile=$FONT:text='STREAMING SOON':fontcolor=white:fontsize=$T1:x=(w-text_w)/2:y=(h-text_h)/2:borderw=3:bordercolor=black,drawtext=fontfile=$FONT:text='Please wait, the stream is about to begin':fontcolor=0xbfd9ff:fontsize=$SUB:x=(w-text_w)/2:y=(h/2)+$((H/10)):borderw=2:bordercolor=black,format=yuv420p"
           fi
           echo "Building Streaming Soon animation ($ANIM_MIN min, format $FORMAT)..."
-          ffmpeg -y -f lavfi -i "gradients=s=${W}x${H}:r=30:c0=0x0b1026:c1=0x16407c:c2=0x0b1026:c3=0x1a5fb4:speed=0.03" -f lavfi -i anullsrc=channel_layout=stereo:sample_rate=44100 -t $((ANIM_MIN*60)) -vf "$VF" -c:v libx264 -preset veryfast -b:v 4500k -c:a aac -b:a 128k seg_anim.mp4 || \
-          ffmpeg -y -f lavfi -i "color=c=0x0b1026:s=${W}x${H}:r=30" -f lavfi -i anullsrc=channel_layout=stereo:sample_rate=44100 -t $((ANIM_MIN*60)) -vf "$VF" -c:v libx264 -preset veryfast -b:v 4500k -c:a aac -b:a 128k seg_anim.mp4
+          ffmpeg -y -f lavfi -i "gradients=s=${W}x${H}:r=30:c0=0x0b1026:c1=0x16407c:c2=0x0b1026:c3=0x1a5fb4:speed=0.03" -f lavfi -i anullsrc=channel_layout=stereo:sample_rate=44100 -t $((ANIM_MIN*60)) -vf "$VF" -c:v libx264 -preset superfast -b:v 4500k -c:a aac -b:a 128k seg_anim.mp4 || \
+          ffmpeg -y -f lavfi -i "color=c=0x0b1026:s=${W}x${H}:r=30" -f lavfi -i anullsrc=channel_layout=stereo:sample_rate=44100 -t $((ANIM_MIN*60)) -vf "$VF" -c:v libx264 -preset superfast -b:v 4500k -c:a aac -b:a 128k seg_anim.mp4
           echo "Building splash video ($SPLASH_MIN min)..."
-          ffmpeg -y -framerate 1 -i frames_splash/%04d.jpg -f lavfi -i anullsrc=channel_layout=stereo:sample_rate=44100 -vf "fps=30,format=yuv420p" -c:v libx264 -preset veryfast -b:v 4500k -c:a aac -b:a 128k -shortest seg_splash.mp4
+          ffmpeg -y -framerate 1 -i frames_splash/%04d.jpg -f lavfi -i anullsrc=channel_layout=stereo:sample_rate=44100 -vf "fps=30,format=yuv420p" -c:v libx264 -preset superfast -b:v 4500k -c:a aac -b:a 128k -shortest seg_splash.mp4
           echo "Building ending video (2 min)..."
-          ffmpeg -y -framerate 1 -i frames_end/%04d.jpg -f lavfi -i anullsrc=channel_layout=stereo:sample_rate=44100 -vf "fps=30,format=yuv420p" -c:v libx264 -preset veryfast -b:v 4500k -c:a aac -b:a 128k -shortest seg_end.mp4
+          ffmpeg -y -framerate 1 -i frames_end/%04d.jpg -f lavfi -i anullsrc=channel_layout=stereo:sample_rate=44100 -vf "fps=30,format=yuv420p" -c:v libx264 -preset superfast -b:v 4500k -c:a aac -b:a 128k -shortest seg_end.mp4
           ls -la seg_anim.mp4 seg_splash.mp4 seg_end.mp4
           : > list.txt
           echo "file '$PWD/seg_anim.mp4'" >> list.txt
@@ -206,7 +224,7 @@ jobs:
             : > vlist.txt
             for f in norm/v*.mp4; do echo "file '$PWD/$f'" >> vlist.txt; done
             ffmpeg -y -f concat -safe 0 -i vlist.txt -c copy merged.mp4 || \
-            ffmpeg -y -f concat -safe 0 -i vlist.txt -vf "scale=$W:$H:force_original_aspect_ratio=decrease,pad=$W:$H:(ow-iw)/2:(oh-ih)/2,fps=30,format=yuv420p" -c:v libx264 -preset veryfast -b:v 4500k -c:a aac -b:a 128k merged.mp4
+            ffmpeg -y -f concat -safe 0 -i vlist.txt -vf "scale=$W:$H:force_original_aspect_ratio=decrease,pad=$W:$H:(ow-iw)/2:(oh-ih)/2,fps=30,format=yuv420p" -c:v libx264 -preset superfast -b:v 4500k -c:a aac -b:a 128k merged.mp4
             MP="${MERGE_PLAYS:-1}"
             case "$MP" in ''|*[!0-9]*) MP=1 ;; esac
             if [ "$MP" -lt 1 ]; then MP=1; fi
@@ -231,4 +249,4 @@ jobs:
           cat list.txt
           echo "Going live..."
           ffmpeg -re -f concat -safe 0 -i list.txt -c copy -f flv "rtmps://a.rtmps.youtube.com/live2/$STREAM_KEY" || \
-          ffmpeg -re -f concat -safe 0 -i list.txt -vf "scale=$W:$H:force_original_aspect_ratio=decrease,pad=$W:$H:(ow-iw)/2:(oh-ih)/2,fps=30,format=yuv420p" -c:v libx264 -preset veryfast -b:v 4500k -maxrate 4500k -bufsize 9000k -c:a aac -b:a 128k -f flv "rtmps://a.rtmps.youtube.com/live2/$STREAM_KEY"
+          ffmpeg -re -f concat -safe 0 -i list.txt -vf "scale=$W:$H:force_original_aspect_ratio=decrease,pad=$W:$H:(ow-iw)/2:(oh-ih)/2,fps=30,format=yuv420p" -c:v libx264 -preset superfast -b:v 4500k -maxrate 4500k -bufsize 9000k -c:a aac -b:a 128k -f flv "rtmps://a.rtmps.youtube.com/live2/$STREAM_KEY"
