@@ -113,11 +113,12 @@ jobs:
             HAS_AUDIO=$(ffprobe -v error -select_streams a -show_entries stream=index -of csv=p=0 "$f" | head -1)
             VINFO=$(ffprobe -v error -select_streams v:0 -show_entries stream=codec_name,width,height,avg_frame_rate -of csv=p=0 "$f")
             FPSV=$(echo "$VINFO" | awk -F, '{split($4,a,"/"); if (a[2]>0) printf "%d", a[1]/a[2]+0.5; else print 0}')
-            if echo "$VINFO" | grep -q "^h264,$W,$H," && [ "$FPSV" -ge 29 ] && [ "$FPSV" -le 31 ] && [ -n "$HAS_AUDIO" ]; then
+            AINFO=$(ffprobe -v error -select_streams a:0 -show_entries stream=codec_name,sample_rate,channels -of csv=p=0 "$f")
+            if echo "$VINFO" | grep -q "^h264,$W,$H," && [ "$FPSV" -ge 29 ] && [ "$FPSV" -le 31 ] && [ "$AINFO" = "aac,44100,2" ]; then
               echo "$base already matches the target format - no conversion needed."
               cp "$f" "norm/$base"
             elif [ -n "$HAS_AUDIO" ]; then
-              ffmpeg -y -i "$f" -vf "scale=$W:$H:force_original_aspect_ratio=decrease,pad=$W:$H:(ow-iw)/2:(oh-ih)/2,fps=30,format=yuv420p" -c:v libx264 -preset superfast -b:v 4500k -maxrate 4500k -bufsize 9000k -c:a aac -b:a 128k -ar 44100 "norm/$base" || { echo "Normalize failed for $base - using the original file."; cp "$f" "norm/$base"; }
+              ffmpeg -y -fflags +genpts+igndts -i "$f" -vf "scale=$W:$H:force_original_aspect_ratio=decrease,pad=$W:$H:(ow-iw)/2:(oh-ih)/2,fps=30,format=yuv420p" -af "aresample=44100:async=1" -ac 2 -c:v libx264 -preset superfast -b:v 4500k -maxrate 4500k -bufsize 9000k -c:a aac -b:a 128k -ar 44100 "norm/$base" || { echo "Normalize failed for $base - using the original file."; cp "$f" "norm/$base"; }
             else
               ffmpeg -y -i "$f" -f lavfi -i anullsrc=channel_layout=stereo:sample_rate=44100 -vf "scale=$W:$H:force_original_aspect_ratio=decrease,pad=$W:$H:(ow-iw)/2:(oh-ih)/2,fps=30,format=yuv420p" -c:v libx264 -preset superfast -b:v 4500k -maxrate 4500k -bufsize 9000k -c:a aac -b:a 128k -ar 44100 -shortest "norm/$base" || { echo "Normalize failed for $base - using the original file."; cp "$f" "norm/$base"; }
             fi
@@ -224,7 +225,7 @@ jobs:
             : > vlist.txt
             for f in norm/v*.mp4; do echo "file '$PWD/$f'" >> vlist.txt; done
             ffmpeg -y -f concat -safe 0 -i vlist.txt -c copy merged.mp4 || \
-            ffmpeg -y -f concat -safe 0 -i vlist.txt -vf "scale=$W:$H:force_original_aspect_ratio=decrease,pad=$W:$H:(ow-iw)/2:(oh-ih)/2,fps=30,format=yuv420p" -c:v libx264 -preset superfast -b:v 4500k -c:a aac -b:a 128k merged.mp4
+            ffmpeg -y -f concat -safe 0 -i vlist.txt -vf "scale=$W:$H:force_original_aspect_ratio=decrease,pad=$W:$H:(ow-iw)/2:(oh-ih)/2,fps=30,format=yuv420p" -af "aresample=44100:async=1" -ac 2 -c:v libx264 -preset superfast -b:v 4500k -c:a aac -b:a 128k -ar 44100 merged.mp4
             MP="${MERGE_PLAYS:-1}"
             case "$MP" in ''|*[!0-9]*) MP=1 ;; esac
             if [ "$MP" -lt 1 ]; then MP=1; fi
@@ -249,4 +250,4 @@ jobs:
           cat list.txt
           echo "Going live..."
           ffmpeg -re -f concat -safe 0 -i list.txt -c copy -f flv "rtmps://a.rtmps.youtube.com/live2/$STREAM_KEY" || \
-          ffmpeg -re -f concat -safe 0 -i list.txt -vf "scale=$W:$H:force_original_aspect_ratio=decrease,pad=$W:$H:(ow-iw)/2:(oh-ih)/2,fps=30,format=yuv420p" -c:v libx264 -preset superfast -b:v 4500k -maxrate 4500k -bufsize 9000k -c:a aac -b:a 128k -f flv "rtmps://a.rtmps.youtube.com/live2/$STREAM_KEY"
+          ffmpeg -re -f concat -safe 0 -i list.txt -vf "scale=$W:$H:force_original_aspect_ratio=decrease,pad=$W:$H:(ow-iw)/2:(oh-ih)/2,fps=30,format=yuv420p" -af "aresample=44100:async=1" -ac 2 -c:v libx264 -preset superfast -b:v 4500k -maxrate 4500k -bufsize 9000k -c:a aac -b:a 128k -ar 44100 -f flv "rtmps://a.rtmps.youtube.com/live2/$STREAM_KEY"
