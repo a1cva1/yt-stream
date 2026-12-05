@@ -363,10 +363,6 @@ const PANEL_HTML = `<!DOCTYPE html>
     <div class="card">
       <h2>Welcome back, streamer</h2>
       <p>Everything runs on GitHub Actions servers — your phone only sends the command. Add as many video files as you want, or upload directly, then go live.</p>
-      <div style="height:10px"></div>
-      <div class="kv"><b>Channel ID</b><span>UCjLe7lNN0FK4XL1X1-Ezfzg</span></div>
-      <div class="kv"><b>Repository</b><span>a1cva1/yt-stream</span></div>
-      <div class="kv"><b>Stream key</b><span>Saved as repo secret — never shown here</span></div>
     </div>
 
     <div class="grid">
@@ -424,7 +420,7 @@ const PANEL_HTML = `<!DOCTYPE html>
 
       <div class="panel" id="p-subchallenge">
         <label>Channel ID</label>
-        <input id="in-channel_id" value="UCjLe7lNN0FK4XL1X1-Ezfzg">
+        <input id="in-channel_id" placeholder="Paste your channel ID (starts with UC)">
         <div class="hint">Turn ON subscribers-only chat in YouTube Studio before starting, so names come only from subscribers.</div>
       </div>
 
@@ -525,6 +521,8 @@ for (var b = 0; b < pickBtns.length; b++) {
 
 $("pin").value = localStorage.getItem("yt_pin") || "";
 $("pin").addEventListener("change", function (e) { localStorage.setItem("yt_pin", e.target.value); });
+$("in-channel_id").value = localStorage.getItem("yt_channel") || "";
+$("in-channel_id").addEventListener("change", function (e) { localStorage.setItem("yt_channel", e.target.value.trim()); });
 $("clearPin").addEventListener("click", function () { localStorage.removeItem("yt_pin"); $("pin").value = ""; });
 
 function callApi(payload) {
