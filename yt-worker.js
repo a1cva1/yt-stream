@@ -472,14 +472,6 @@ const PANEL_HTML = `<!DOCTYPE html>
       <div style="height:12px"></div>
       <button class="btn btn-ghost" id="clearPin" style="width:100%">Forget saved PIN on this device</button>
     </div>
-    <div class="card">
-      <h2>How this works</h2>
-      <div class="kv"><b>Panel</b><span>Cloudflare Worker "yt" — this page</span></div>
-      <div class="kv"><b>Streams</b><span>GitHub Actions (yt-stream repo)</span></div>
-      <div class="kv"><b>Token</b><span>Worker secret — never in this page</span></div>
-      <div class="kv"><b>Uploads</b><span>Your R2 bucket, via this Worker</span></div>
-      <div class="kv"><b>Run limit</b><span>Max ~6 hours per workflow run</span></div>
-    </div>
   </section>
 
 </main>
@@ -661,7 +653,7 @@ $("startBtn").addEventListener("click", function () {
   var btn = $("startBtn"); btn.disabled = true; btn.textContent = "Starting...";
   show("Starting your stream — sending the command to GitHub Actions...");
   callApi({ workflow: currentWf, inputs: inputs }).then(function () {
-    show("Success — the workflow has started.\n\nNow open YouTube Studio and press Go Live to push the feed to your channel. You can follow every step on the Activity page.", "ok");
+    show("Success - the workflow has started. Now open YouTube Studio and press Go Live to push the feed to your channel. You can follow every step on the Activity page.", "ok");
     loadRuns();
   }).catch(function (e) {
     show("Error: " + e.message, "err");
