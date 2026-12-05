@@ -1,15 +1,19 @@
 // yt — stream panel Worker (name kept tiny so the URL stays short: yt.<you>.workers.dev)
 //
-// This ONE Worker does both jobs:
-//   GET  /     -> serves the control panel page (no GitHub Pages needed)
-//   POST /api  -> checks the PIN, then starts a workflow / lists recent runs
+// This ONE Worker does everything:
+//   GET  /            -> serves the control panel page
+//   POST /api         -> PIN check, then: dispatch a workflow / list runs / fetch run logs
+//   POST /api/upload/* -> chunked direct file upload into R2 (needs the FILES binding)
+//   GET  /file/<key>  -> serves an uploaded file (the workflow downloads from this URL)
 //
-// Secrets — set them in Cloudflare Dashboard -> Workers & Pages -> yt
-// -> Settings -> Variables and Secrets (add both as "Secret").
-// They survive redeploys, so you set them only once:
+// Secrets — Cloudflare Dashboard -> Workers & Pages -> yt -> Settings
+// -> Variables and Secrets (add as "Secret"; they survive redeploys):
 //   GH_TOKEN  = fine-grained GitHub PAT, ONLY repo a1cva1/yt-stream,
 //               permission: Actions -> Read and write
 //   PAGE_PIN  = a private PIN you choose. Nothing runs without it.
+//
+// Direct upload activates when wrangler.toml has the R2 binding:
+//   [[r2_buckets]]  binding = "FILES"  bucket_name = "<your bucket>"
 
 const REPO = "a1cva1/yt-stream";
 const WORKFLOWS = {
@@ -28,6 +32,22 @@ export default {
       });
     }
 
+    // Serve an uploaded file (GitHub downloads the video from here)
+    if (request.method === "GET" && url.pathname.startsWith("/file/")) {
+      if (!env.FILES) return new Response("Upload storage not configured", { status: 501 });
+      const key = decodeURIComponent(url.pathname.slice("/file/".length));
+      const obj = await env.FILES.get(key);
+      if (!obj) return new Response("Not found", { status: 404 });
+      const headers = new Headers();
+      obj.writeHttpMetadata(headers);
+      headers.set("etag", obj.httpEtag);
+      return new Response(obj.body, { headers });
+    }
+
+    if (request.method === "POST" && url.pathname.startsWith("/api/upload/")) {
+      return handleUpload(request, env, url);
+    }
+
     if (request.method === "POST" && url.pathname === "/api") {
       let body;
       try {
@@ -43,15 +63,16 @@ export default {
         return reply({ error: "Wrong PIN" }, 401);
       }
 
-      // Status check: latest workflow runs
+      // Latest workflow runs (Activity page)
       if (body.action === "runs") {
         const r = await fetch(
-          "https://api.github.com/repos/" + REPO + "/actions/runs?per_page=8",
+          "https://api.github.com/repos/" + REPO + "/actions/runs?per_page=10",
           { headers: ghHeaders(env) }
         );
         if (!r.ok) return reply({ error: "GitHub returned " + r.status }, 502);
         const data = await r.json();
         const runs = (data.workflow_runs || []).map((x) => ({
+          id: x.id,
           name: x.name,
           status: x.status,
           conclusion: x.conclusion,
@@ -59,6 +80,47 @@ export default {
           url: x.html_url,
         }));
         return reply({ ok: true, runs }, 200);
+      }
+
+      // Logs for one run (Activity -> click a run)
+      if (body.action === "logs") {
+        if (!body.runId) return reply({ error: "runId missing" }, 400);
+        const jr = await fetch(
+          "https://api.github.com/repos/" + REPO + "/actions/runs/" + body.runId + "/jobs",
+          { headers: ghHeaders(env) }
+        );
+        if (!jr.ok) return reply({ error: "GitHub returned " + jr.status }, 502);
+        const jdata = await jr.json();
+        const jobs = [];
+        for (const job of jdata.jobs || []) {
+          let log = "";
+          try {
+            const lr = await fetch(
+              "https://api.github.com/repos/" + REPO + "/actions/jobs/" + job.id + "/logs",
+              { headers: ghHeaders(env) }
+            );
+            if (lr.ok) {
+              const text = await lr.text();
+              const lines = text.split("\n");
+              log = lines.slice(-250).join("\n");
+            }
+          } catch (e) {
+            log = "";
+          }
+          jobs.push({
+            name: job.name,
+            status: job.status,
+            conclusion: job.conclusion,
+            steps: (job.steps || []).map((s) => ({
+              name: s.name,
+              status: s.status,
+              conclusion: s.conclusion,
+              number: s.number,
+            })),
+            log: log,
+          });
+        }
+        return reply({ ok: true, jobs: jobs }, 200);
       }
 
       // Dispatch a workflow
@@ -81,6 +143,61 @@ export default {
     return new Response("Not found", { status: 404 });
   },
 };
+
+// ---------- Direct upload (browser -> this Worker in chunks -> R2) ----------
+async function handleUpload(request, env, url) {
+  if (!env.FILES) {
+    return reply({ error: "Upload is not configured yet — the R2 bucket binding (FILES) is missing in wrangler.toml." }, 501);
+  }
+  const pin = request.headers.get("X-Pin") || "";
+  if (!env.PAGE_PIN || pin !== env.PAGE_PIN) return reply({ error: "Wrong PIN" }, 401);
+
+  const action = url.pathname.split("/").pop();
+
+  if (action === "init") {
+    let body;
+    try { body = await request.json(); } catch { return reply({ error: "Bad JSON" }, 400); }
+    const safe = String(body.filename || "video.mp4").replace(/[^a-zA-Z0-9._-]/g, "_");
+    const rand = Math.random().toString(36).slice(2, 10) + Date.now().toString(36);
+    const key = "uploads/" + rand + "-" + safe;
+    const mp = await env.FILES.createMultipartUpload(key, {
+      httpMetadata: { contentType: body.contentType || "video/mp4" },
+    });
+    return reply({ ok: true, key: key, uploadId: mp.uploadId }, 200);
+  }
+
+  if (action === "part") {
+    const key = request.headers.get("X-Key");
+    const uploadId = request.headers.get("X-Upload-Id");
+    const partNumber = parseInt(request.headers.get("X-Part") || "0", 10);
+    if (!key || !uploadId || !partNumber) return reply({ error: "Missing part headers" }, 400);
+    const mp = env.FILES.resumeMultipartUpload(key, uploadId);
+    const data = await request.arrayBuffer();
+    const part = await mp.uploadPart(partNumber, data);
+    return reply({ ok: true, partNumber: part.partNumber, etag: part.etag }, 200);
+  }
+
+  if (action === "complete") {
+    let body;
+    try { body = await request.json(); } catch { return reply({ error: "Bad JSON" }, 400); }
+    const mp = env.FILES.resumeMultipartUpload(body.key, body.uploadId);
+    await mp.complete(body.parts || []);
+    const fileUrl = url.origin + "/file/" + encodeURIComponent(body.key);
+    return reply({ ok: true, url: fileUrl }, 200);
+  }
+
+  if (action === "abort") {
+    let body;
+    try { body = await request.json(); } catch { return reply({ error: "Bad JSON" }, 400); }
+    try {
+      const mp = env.FILES.resumeMultipartUpload(body.key, body.uploadId);
+      await mp.abort();
+    } catch (e) { /* already gone — fine */ }
+    return reply({ ok: true }, 200);
+  }
+
+  return reply({ error: "Unknown upload action" }, 404);
+}
 
 function ghHeaders(env) {
   return {
@@ -106,63 +223,55 @@ const PANEL_HTML = `<!DOCTYPE html>
 <title>YT Stream Panel</title>
 <style>
   :root {
-    --bg: #0b0d10; --surface: #15181d; --surface2: #1c2027; --border: #2a2f37;
-    --text: #eef1f4; --muted: #9aa3ad; --red: #e62117; --red2: #ff3b30;
-    --green: #2ecc71; --amber: #f5a623; --blue: #4f8ff7;
-    --radius: 14px;
+    --bg: #f3f4f6; --surface: #ffffff; --surface2: #f7f8fa; --border: #e2e5ea;
+    --text: #14181d; --muted: #5f6b76; --red: #e62117; --red2: #c81e12;
+    --green: #12805c; --amber: #9a6a00; --blue: #1a5fd7;
+    --radius: 14px; --shadow: 0 1px 3px rgba(16,24,40,.07), 0 1px 2px rgba(16,24,40,.05);
   }
   * { box-sizing: border-box; -webkit-tap-highlight-color: transparent; }
   body { margin: 0; font-family: "Segoe UI", system-ui, -apple-system, sans-serif; background: var(--bg); color: var(--text); }
   a { color: var(--blue); text-decoration: none; }
 
-  header.top {
-    position: sticky; top: 0; z-index: 20;
-    background: linear-gradient(135deg, #1a0505 0%, #3d0a06 55%, #e62117 160%);
-    border-bottom: 1px solid var(--border);
-    padding: 14px 16px 12px;
-  }
-  .brand { max-width: 860px; margin: 0 auto; display: flex; align-items: center; gap: 12px; }
-  .logo {
-    width: 42px; height: 42px; border-radius: 11px; flex: 0 0 auto;
-    background: var(--red); display: flex; align-items: center; justify-content: center;
-    box-shadow: 0 4px 14px rgba(230,33,23,.45);
-  }
+  header.top { position: sticky; top: 0; z-index: 20; background: var(--surface); border-bottom: 1px solid var(--border); box-shadow: var(--shadow); padding: 13px 16px 11px; }
+  .brand { max-width: 880px; margin: 0 auto; display: flex; align-items: center; gap: 12px; }
+  .logo { width: 42px; height: 42px; border-radius: 11px; flex: 0 0 auto; background: var(--red); display: flex; align-items: center; justify-content: center; box-shadow: 0 4px 12px rgba(230,33,23,.3); }
   .logo svg { width: 20px; height: 20px; fill: #fff; margin-left: 2px; }
-  .brand h1 { font-size: 19px; margin: 0; letter-spacing: .3px; }
-  .brand .sub { font-size: 12px; color: #f3c1bc; margin-top: 1px; }
-  .live-dot { margin-left: auto; display: flex; align-items: center; gap: 7px; font-size: 11px; font-weight: 700; letter-spacing: 1px; color: #ffb3ae; }
-  .live-dot i { width: 9px; height: 9px; border-radius: 50%; background: var(--red2); display: inline-block; animation: pulse 1.6s infinite; }
-  @keyframes pulse { 0% { box-shadow: 0 0 0 0 rgba(255,59,48,.55); } 70% { box-shadow: 0 0 0 8px rgba(255,59,48,0); } 100% { box-shadow: 0 0 0 0 rgba(255,59,48,0); } }
+  .brand h1 { font-size: 19px; margin: 0; letter-spacing: .2px; }
+  .brand .sub { font-size: 12px; color: var(--muted); margin-top: 1px; }
+  .live-dot { margin-left: auto; display: flex; align-items: center; gap: 7px; font-size: 11px; font-weight: 700; letter-spacing: 1px; color: var(--red2); }
+  .live-dot i { width: 9px; height: 9px; border-radius: 50%; background: var(--red); display: inline-block; animation: pulse 1.6s infinite; }
+  @keyframes pulse { 0% { box-shadow: 0 0 0 0 rgba(230,33,23,.4); } 70% { box-shadow: 0 0 0 8px rgba(230,33,23,0); } 100% { box-shadow: 0 0 0 0 rgba(230,33,23,0); } }
 
-  nav.tabs { position: sticky; top: 69px; z-index: 19; background: rgba(11,13,16,.92); backdrop-filter: blur(8px); border-bottom: 1px solid var(--border); }
-  .tabs-in { max-width: 860px; margin: 0 auto; display: flex; gap: 4px; padding: 8px 12px; overflow-x: auto; }
+  nav.tabs { position: sticky; top: 65px; z-index: 19; background: rgba(255,255,255,.94); backdrop-filter: blur(8px); border-bottom: 1px solid var(--border); }
+  .tabs-in { max-width: 880px; margin: 0 auto; display: flex; gap: 4px; padding: 8px 12px; overflow-x: auto; }
   .tab { border: 1px solid transparent; background: transparent; color: var(--muted); font-size: 14px; font-weight: 600; padding: 8px 16px; border-radius: 999px; cursor: pointer; white-space: nowrap; }
-  .tab.on { background: var(--surface2); color: var(--text); border-color: var(--border); }
+  .tab.on { background: #eef1f5; color: var(--text); border-color: var(--border); }
   .tab.cta { background: var(--red); color: #fff; }
   .tab.cta.on { background: var(--red2); border-color: transparent; }
 
-  main { max-width: 860px; margin: 0 auto; padding: 18px 14px 42px; }
+  main { max-width: 880px; margin: 0 auto; padding: 18px 14px 42px; }
   section.page { display: none; }
   section.page.on { display: block; animation: fade .18s ease-in; }
   @keyframes fade { from { opacity: 0; transform: translateY(4px); } to { opacity: 1; transform: none; } }
 
-  .card { background: var(--surface); border: 1px solid var(--border); border-radius: var(--radius); padding: 16px; margin-bottom: 14px; }
+  .card { background: var(--surface); border: 1px solid var(--border); border-radius: var(--radius); padding: 16px; margin-bottom: 14px; box-shadow: var(--shadow); }
   .card h2 { font-size: 16px; margin: 0 0 6px; }
   .card p { color: var(--muted); font-size: 13.5px; line-height: 1.55; margin: 0; }
   .grid { display: grid; grid-template-columns: 1fr; gap: 14px; }
   @media (min-width: 640px) { .grid { grid-template-columns: 1fr 1fr 1fr; } }
 
   .wf-card { display: flex; flex-direction: column; gap: 8px; }
-  .wf-ico { width: 40px; height: 40px; border-radius: 10px; background: var(--surface2); border: 1px solid var(--border); display: flex; align-items: center; justify-content: center; }
-  .wf-ico svg { width: 20px; height: 20px; fill: var(--red2); }
+  .wf-ico { width: 40px; height: 40px; border-radius: 10px; background: #fdecea; border: 1px solid #f6d5d1; display: flex; align-items: center; justify-content: center; }
+  .wf-ico svg { width: 20px; height: 20px; fill: var(--red); }
   .wf-card h3 { margin: 0; font-size: 15.5px; }
   .wf-card p { flex: 1; }
-  .btn { display: inline-block; text-align: center; border: 0; cursor: pointer; border-radius: 10px; padding: 11px 16px; font-size: 14.5px; font-weight: 700; }
+  .btn { display: inline-block; text-align: center; border: 0; cursor: pointer; border-radius: 10px; padding: 11px 16px; font-size: 14.5px; font-weight: 700; font-family: inherit; }
   .btn-red { background: var(--red); color: #fff; }
   .btn-red:active { background: var(--red2); }
   .btn-ghost { background: var(--surface2); color: var(--text); border: 1px solid var(--border); }
   .btn:disabled { opacity: .55; }
-  .btn-big { width: 100%; padding: 15px; font-size: 16.5px; border-radius: 12px; box-shadow: 0 6px 20px rgba(230,33,23,.35); }
+  .btn-big { width: 100%; padding: 15px; font-size: 16.5px; border-radius: 12px; box-shadow: 0 6px 18px rgba(230,33,23,.28); }
+  .btn-small { padding: 8px 13px; font-size: 13px; }
 
   .kv { display: flex; justify-content: space-between; gap: 10px; font-size: 13.5px; padding: 7px 0; border-bottom: 1px dashed var(--border); }
   .kv:last-child { border-bottom: 0; }
@@ -171,35 +280,55 @@ const PANEL_HTML = `<!DOCTYPE html>
 
   label { display: block; font-size: 13px; color: var(--muted); margin: 14px 0 5px; font-weight: 600; }
   label:first-child { margin-top: 0; }
-  input, select { width: 100%; padding: 12px; border-radius: 10px; border: 1px solid var(--border); background: var(--surface2); color: var(--text); font-size: 15px; outline: none; }
+  input, select { width: 100%; padding: 12px; border-radius: 10px; border: 1px solid var(--border); background: var(--surface); color: var(--text); font-size: 15px; outline: none; font-family: inherit; }
   input:focus, select:focus { border-color: var(--red); }
+  input[type="file"] { padding: 10px; background: var(--surface2); }
   .hint { font-size: 12px; color: var(--muted); margin-top: 7px; line-height: 1.5; }
 
-  .pick { display: grid; grid-template-columns: 1fr; gap: 10px; margin-bottom: 6px; }
+  .pick { display: grid; grid-template-columns: 1fr; gap: 10px; margin-bottom: 14px; }
   @media (min-width: 640px) { .pick { grid-template-columns: 1fr 1fr 1fr; } }
-  .pick-card { background: var(--surface); border: 2px solid var(--border); border-radius: var(--radius); padding: 14px; cursor: pointer; }
-  .pick-card.on { border-color: var(--red); background: #1d1518; }
+  .pick-card { background: var(--surface); border: 2px solid var(--border); border-radius: var(--radius); padding: 14px; cursor: pointer; box-shadow: var(--shadow); }
+  .pick-card.on { border-color: var(--red); background: #fff8f7; }
   .pick-card h3 { margin: 0 0 4px; font-size: 15px; display: flex; align-items: center; gap: 8px; }
-  .pick-card h3 i { width: 9px; height: 9px; border-radius: 50%; border: 2px solid var(--muted); display: inline-block; flex: 0 0 auto; }
-  .pick-card.on h3 i { background: var(--red2); border-color: var(--red2); }
+  .pick-card h3 i { width: 9px; height: 9px; border-radius: 50%; border: 2px solid #b6bec7; display: inline-block; flex: 0 0 auto; }
+  .pick-card.on h3 i { background: var(--red); border-color: var(--red); }
   .pick-card p { margin: 0; font-size: 12.5px; color: var(--muted); line-height: 1.5; }
   .panel { display: none; }
   .panel.on { display: block; }
 
-  #msg { margin-top: 14px; font-size: 14px; line-height: 1.5; white-space: pre-wrap; }
-  .ok { color: var(--green); } .err { color: #ff8a80; }
+  .link-row { display: flex; gap: 8px; margin-bottom: 8px; }
+  .link-row input { flex: 1; }
+  .link-row button { flex: 0 0 auto; width: 44px; border-radius: 10px; border: 1px solid var(--border); background: var(--surface2); color: var(--red2); font-size: 17px; font-weight: 700; cursor: pointer; }
+  .add-row { display: flex; gap: 8px; flex-wrap: wrap; margin-top: 4px; }
 
-  .run { display: flex; align-items: center; gap: 10px; background: var(--surface); border: 1px solid var(--border); border-radius: 12px; padding: 11px 13px; margin-bottom: 9px; font-size: 13.5px; }
+  progress { width: 100%; height: 10px; margin-top: 10px; display: none; }
+  progress::-webkit-progress-bar { background: #eceff2; border-radius: 99px; }
+  progress::-webkit-progress-value { background: var(--red); border-radius: 99px; }
+
+  #msg { margin-top: 14px; font-size: 14px; line-height: 1.5; white-space: pre-wrap; }
+  .ok { color: var(--green); } .err { color: var(--red2); }
+
+  .run { display: flex; align-items: center; gap: 10px; background: var(--surface); border: 1px solid var(--border); border-radius: 12px; padding: 11px 13px; margin-bottom: 9px; font-size: 13.5px; box-shadow: var(--shadow); }
+  .run.clickable { cursor: pointer; }
+  .run.clickable:active { background: var(--surface2); }
   .run .meta { flex: 1; min-width: 0; }
   .run .meta b { display: block; font-size: 14px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
   .run .meta small { color: var(--muted); }
   .badge { font-size: 11px; font-weight: 800; letter-spacing: .4px; padding: 4px 9px; border-radius: 999px; text-transform: uppercase; flex: 0 0 auto; }
-  .b-run { background: rgba(245,166,35,.15); color: var(--amber); }
-  .b-ok { background: rgba(46,204,113,.14); color: var(--green); }
-  .b-bad { background: rgba(255,59,48,.13); color: #ff8a80; }
-  .b-que { background: rgba(154,163,173,.15); color: var(--muted); }
+  .b-run { background: #fdf3e0; color: var(--amber); }
+  .b-ok { background: #e5f6ee; color: var(--green); }
+  .b-bad { background: #fdecea; color: var(--red2); }
+  .b-que { background: #eceff2; color: var(--muted); }
+  .chev { color: #b6bec7; font-size: 18px; font-weight: 700; flex: 0 0 auto; }
   .empty { color: var(--muted); font-size: 13.5px; padding: 8px 2px; }
-  footer { text-align: center; color: #5c646d; font-size: 12px; padding: 0 16px 26px; line-height: 1.6; }
+
+  .step-row { display: flex; align-items: center; gap: 9px; font-size: 13.5px; padding: 6px 0; border-bottom: 1px dashed var(--border); }
+  .step-row:last-child { border-bottom: 0; }
+  .step-row .n { color: var(--muted); width: 20px; flex: 0 0 auto; }
+  pre.log { background: #0d1117; color: #d6e0ea; border-radius: 12px; padding: 13px; font-size: 11.8px; line-height: 1.5; overflow: auto; max-height: 480px; white-space: pre-wrap; word-break: break-word; margin: 10px 0 4px; }
+  pre.log.failed { outline: 2px solid var(--red); }
+  .backbtn { margin-bottom: 12px; }
+  footer { text-align: center; color: #98a1ab; font-size: 12px; padding: 0 16px 26px; line-height: 1.6; }
 </style>
 </head>
 <body>
@@ -219,7 +348,7 @@ const PANEL_HTML = `<!DOCTYPE html>
   <div class="tabs-in">
     <button class="tab on" data-go="home">Home</button>
     <button class="tab cta" data-go="golive">Go Live</button>
-    <button class="tab" data-go="runs">Runs</button>
+    <button class="tab" data-go="activity">Activity</button>
     <button class="tab" data-go="settings">Settings</button>
   </div>
 </nav>
@@ -230,7 +359,7 @@ const PANEL_HTML = `<!DOCTYPE html>
   <section class="page on" id="pg-home">
     <div class="card">
       <h2>Welcome back, streamer</h2>
-      <p>Everything runs on GitHub Actions servers — your phone only sends the command. Pick a stream type below, or head straight to Go Live.</p>
+      <p>Everything runs on GitHub Actions servers — your phone only sends the command. Add as many video files as you want, or upload directly, then go live.</p>
       <div style="height:10px"></div>
       <div class="kv"><b>Channel ID</b><span>UCjLe7lNN0FK4XL1X1-Ezfzg</span></div>
       <div class="kv"><b>Repository</b><span>a1cva1/yt-stream</span></div>
@@ -241,7 +370,7 @@ const PANEL_HTML = `<!DOCTYPE html>
       <div class="card wf-card">
         <div class="wf-ico"><svg viewBox="0 0 24 24"><path d="M4 5h16a1 1 0 0 1 1 1v9a1 1 0 0 1-1 1H4a1 1 0 0 1-1-1V6a1 1 0 0 1 1-1zm6 3.2v5.6c0 .6.7 1 1.2.7l4.6-2.8c.5-.3.5-1 0-1.3L11.2 7.5c-.5-.3-1.2.1-1.2.7zM8 18h8v2H8z"/></svg></div>
         <h3>Stream to YouTube</h3>
-        <p>Stream a pre-recorded video file (intro already baked in) from a Drive or Dropbox link, in copy mode.</p>
+        <p>One or many pre-recorded videos, played back-to-back in order. Links or direct uploads — intro already baked into each file.</p>
         <button class="btn btn-red" data-pick="stream">Set up stream</button>
       </div>
       <div class="card wf-card">
@@ -260,6 +389,8 @@ const PANEL_HTML = `<!DOCTYPE html>
 
     <div class="card">
       <h2>Latest activity</h2>
+      <p>Tap any run to open its full log.</p>
+      <div style="height:8px"></div>
       <div id="homeRuns"><div class="empty">Enter your PIN in Settings, then recent runs will show here.</div></div>
     </div>
   </section>
@@ -267,16 +398,25 @@ const PANEL_HTML = `<!DOCTYPE html>
   <!-- GO LIVE -->
   <section class="page" id="pg-golive">
     <div class="pick">
-      <div class="pick-card on" data-wf="stream"><h3><i></i>Stream to YouTube</h3><p>Pre-recorded video from a link</p></div>
+      <div class="pick-card on" data-wf="stream"><h3><i></i>Stream to YouTube</h3><p>Pre-recorded videos — links or uploads, as many as you want</p></div>
       <div class="pick-card" data-wf="subchallenge"><h3><i></i>Sub Challenge</h3><p>Subscriber-names animation stream</p></div>
       <div class="pick-card" data-wf="avatar"><h3><i></i>Avatar Live</h3><p>MR. MASK answers your chat</p></div>
     </div>
 
     <div class="card">
       <div class="panel on" id="p-stream">
-        <label>Video URL — Google Drive share link or Dropbox (dl=1) link</label>
-        <input id="in-video_url" placeholder="https://drive.google.com/file/d/...">
-        <div class="hint">Intro must already be inside the video. The file streams in copy mode; if that fails, the workflow re-encodes automatically.</div>
+        <label>Video files — links play in order, top to bottom</label>
+        <div id="linkRows"></div>
+        <div class="add-row">
+          <button class="btn btn-ghost btn-small" id="addLinkBtn" type="button">+ Add files (more links)</button>
+        </div>
+        <label>Or upload a video file directly from this device</label>
+        <input type="file" id="upFile" accept="video/*">
+        <div class="add-row">
+          <button class="btn btn-ghost btn-small" id="upBtn" type="button">Upload file</button>
+        </div>
+        <progress id="upBar" max="100" value="0"></progress>
+        <div class="hint" id="upMsg">Uploaded files are stored in your R2 bucket and added to the list above automatically. Large files upload in chunks — keep this tab open until it finishes.</div>
       </div>
 
       <div class="panel" id="p-subchallenge">
@@ -299,15 +439,26 @@ const PANEL_HTML = `<!DOCTYPE html>
     </div>
   </section>
 
-  <!-- RUNS -->
-  <section class="page" id="pg-runs">
+  <!-- ACTIVITY -->
+  <section class="page" id="pg-activity">
     <div class="card">
-      <h2>Recent runs</h2>
-      <p>Latest workflow activity on the repo, newest first.</p>
+      <h2>Activity</h2>
+      <p>Every workflow run on the repo, newest first. Tap a run to see its steps and the full log — including the failure log when a run fails.</p>
       <div style="height:12px"></div>
-      <button class="btn btn-ghost" id="runsBtn" style="width:100%">Refresh runs</button>
+      <button class="btn btn-ghost" id="runsBtn" style="width:100%">Refresh activity</button>
       <div style="height:12px"></div>
       <div id="runsList"><div class="empty">Press Refresh — your saved PIN is used automatically.</div></div>
+    </div>
+  </section>
+
+  <!-- LOG VIEW -->
+  <section class="page" id="pg-logs">
+    <button class="btn btn-ghost btn-small backbtn" id="backBtn">&larr; Back to Activity</button>
+    <div class="card">
+      <h2 id="logTitle">Run log</h2>
+      <p id="logMeta"></p>
+      <div style="height:8px"></div>
+      <div id="logBody"><div class="empty">Loading log...</div></div>
     </div>
   </section>
 
@@ -324,20 +475,22 @@ const PANEL_HTML = `<!DOCTYPE html>
     </div>
     <div class="card">
       <h2>How this works</h2>
-      <div class="kv"><b>Panel</b><span>Served by Cloudflare Worker "yt"</span></div>
+      <div class="kv"><b>Panel</b><span>Cloudflare Worker "yt" — this page</span></div>
       <div class="kv"><b>Streams</b><span>GitHub Actions (yt-stream repo)</span></div>
       <div class="kv"><b>Token</b><span>Worker secret — never in this page</span></div>
+      <div class="kv"><b>Uploads</b><span>Your R2 bucket, via this Worker</span></div>
       <div class="kv"><b>Run limit</b><span>Max ~6 hours per workflow run</span></div>
     </div>
   </section>
 
 </main>
 
-<footer>YT Stream Panel · Runs on Cloudflare Workers + GitHub Actions<br>Keep streams public and saved as VOD if you want the watch hours to count.</footer>
+<footer>YT Stream Panel · Cloudflare Workers + GitHub Actions<br>Keep streams public and saved as VOD if you want the watch hours to count.</footer>
 
 <script>
 var $ = function (id) { return document.getElementById(id); };
 var currentWf = "stream";
+var lastRuns = [];
 
 function go(name) {
   var tabs = document.querySelectorAll(".tab");
@@ -369,11 +522,7 @@ for (var b = 0; b < pickBtns.length; b++) {
 
 $("pin").value = localStorage.getItem("yt_pin") || "";
 $("pin").addEventListener("change", function (e) { localStorage.setItem("yt_pin", e.target.value); });
-$("clearPin").addEventListener("click", function () {
-  localStorage.removeItem("yt_pin"); $("pin").value = "";
-  showSettingsMsg();
-});
-function showSettingsMsg() { /* PIN cleared */ }
+$("clearPin").addEventListener("click", function () { localStorage.removeItem("yt_pin"); $("pin").value = ""; });
 
 function callApi(payload) {
   var pin = $("pin").value;
@@ -392,8 +541,107 @@ function callApi(payload) {
   });
 }
 
+/* ---------- Multi-link rows ---------- */
+function addLinkRow(value) {
+  var wrap = document.createElement("div"); wrap.className = "link-row";
+  var inp = document.createElement("input");
+  inp.type = "text"; inp.className = "link-input";
+  inp.placeholder = "Drive share link or Dropbox (dl=1) link";
+  if (value) inp.value = value;
+  var del = document.createElement("button"); del.type = "button"; del.textContent = "×";
+  del.addEventListener("click", function () {
+    if (document.querySelectorAll(".link-row").length > 1) wrap.remove();
+    else inp.value = "";
+  });
+  wrap.appendChild(inp); wrap.appendChild(del);
+  $("linkRows").appendChild(wrap);
+  return inp;
+}
+addLinkRow("");
+$("addLinkBtn").addEventListener("click", function () { var i = addLinkRow(""); i.focus(); });
+
+function collectUrls() {
+  var inputs = document.querySelectorAll(".link-input");
+  var out = [];
+  for (var i = 0; i < inputs.length; i++) {
+    var v = inputs[i].value.trim();
+    if (v) out.push(v);
+  }
+  return out;
+}
+
+/* ---------- Direct upload (chunked, via this Worker into R2) ---------- */
+var CHUNK = 10 * 1024 * 1024;
+function upHeaders(extra) {
+  var h = { "X-Pin": $("pin").value };
+  if (extra) for (var k in extra) h[k] = extra[k];
+  return h;
+}
+$("upBtn").addEventListener("click", function () {
+  var f = $("upFile").files[0];
+  if (!f) { $("upMsg").textContent = "Choose a video file first."; return; }
+  if (!$("pin").value) { $("upMsg").textContent = "Set your PIN in the Settings tab first."; return; }
+  var btn = $("upBtn"); btn.disabled = true;
+  var bar = $("upBar"); bar.style.display = "block"; bar.value = 0;
+  var key = "", uploadId = "";
+  $("upMsg").textContent = "Starting upload of " + f.name + " ...";
+  fetch("/api/upload/init", {
+    method: "POST",
+    headers: upHeaders({ "Content-Type": "application/json" }),
+    body: JSON.stringify({ filename: f.name, contentType: f.type || "video/mp4" })
+  }).then(function (r) {
+    return r.json().then(function (d) { if (!r.ok || d.error) throw new Error(d.error || ("HTTP " + r.status)); return d; });
+  }).then(function (init) {
+    key = init.key; uploadId = init.uploadId;
+    var parts = [];
+    var total = Math.max(1, Math.ceil(f.size / CHUNK));
+    var idx = 0;
+    function next() {
+      if (idx >= total) {
+        return fetch("/api/upload/complete", {
+          method: "POST",
+          headers: upHeaders({ "Content-Type": "application/json" }),
+          body: JSON.stringify({ key: key, uploadId: uploadId, parts: parts })
+        }).then(function (r) {
+          return r.json().then(function (d) { if (!r.ok || d.error) throw new Error(d.error || ("HTTP " + r.status)); return d; });
+        }).then(function (done) {
+          bar.value = 100;
+          $("upMsg").textContent = "Upload complete — the file link was added to the list above.";
+          addLinkRow(done.url);
+        });
+      }
+      var partNo = idx + 1;
+      var blob = f.slice(idx * CHUNK, Math.min(f.size, (idx + 1) * CHUNK));
+      return fetch("/api/upload/part", {
+        method: "POST",
+        headers: upHeaders({ "X-Key": key, "X-Upload-Id": uploadId, "X-Part": String(partNo) }),
+        body: blob
+      }).then(function (r) {
+        return r.json().then(function (d) { if (!r.ok || d.error) throw new Error(d.error || ("HTTP " + r.status)); return d; });
+      }).then(function (part) {
+        parts.push({ partNumber: part.partNumber, etag: part.etag });
+        idx++;
+        bar.value = Math.round((idx / total) * 100);
+        $("upMsg").textContent = "Uploading " + f.name + " — part " + idx + " of " + total + " (" + bar.value + "%)";
+        return next();
+      });
+    }
+    return next();
+  }).catch(function (e) {
+    $("upMsg").textContent = "Upload failed: " + e.message;
+    if (key && uploadId) {
+      fetch("/api/upload/abort", {
+        method: "POST",
+        headers: upHeaders({ "Content-Type": "application/json" }),
+        body: JSON.stringify({ key: key, uploadId: uploadId })
+      }).catch(function () {});
+    }
+  }).finally(function () { btn.disabled = false; });
+});
+
+/* ---------- Start workflow ---------- */
 function collectInputs(wf) {
-  if (wf === "stream") return { video_url: $("in-video_url").value.trim() };
+  if (wf === "stream") return { video_urls: collectUrls().join("\\n") };
   if (wf === "subchallenge") return { channel_id: $("in-channel_id").value.trim() };
   if (wf === "avatar") {
     var inputs = { avatar_name: $("in-avatar_name").value.trim() || "MR. MASK" };
@@ -403,65 +651,110 @@ function collectInputs(wf) {
   }
   return {};
 }
-
 function show(text, cls) { var m = $("msg"); m.textContent = text; m.className = cls || ""; }
 
 $("startBtn").addEventListener("click", function () {
+  if (currentWf === "stream" && collectUrls().length === 0) { show("At least one video link dao — ba ekta file upload koro.", "err"); return; }
+  if (currentWf === "subchallenge" && !$("in-channel_id").value.trim()) { show("Channel ID dao age.", "err"); return; }
   var inputs = collectInputs(currentWf);
-  if (currentWf === "stream" && !inputs.video_url) { show("Video URL dao age.", "err"); return; }
-  if (currentWf === "subchallenge" && !inputs.channel_id) { show("Channel ID dao age.", "err"); return; }
   var btn = $("startBtn"); btn.disabled = true; btn.textContent = "Starting...";
   show("Sending the start command...");
   callApi({ workflow: currentWf, inputs: inputs }).then(function () {
-    show("Workflow started: " + currentWf + "\\nEbar YouTube Studio-te giye Go Live chapo (auto-start off ache).", "ok");
+    show("Workflow started: " + currentWf + "\\nActivity page-e log dekhte parba. YouTube Studio-te giye Go Live chapo (auto-start off ache).", "ok");
     loadRuns();
   }).catch(function (e) {
     show("Error: " + e.message, "err");
   }).finally(function () { btn.disabled = false; btn.textContent = "GO LIVE — Start workflow"; });
 });
 
+/* ---------- Activity + logs ---------- */
 function badge(run) {
-  if (run.status === "in_progress") return '<span class="badge b-run">Live / Running</span>';
+  if (run.status === "in_progress") return '<span class="badge b-run">Running</span>';
   if (run.status === "queued") return '<span class="badge b-que">Queued</span>';
   if (run.conclusion === "success") return '<span class="badge b-ok">Success</span>';
   if (run.conclusion === "failure") return '<span class="badge b-bad">Failed</span>';
   if (run.conclusion === "cancelled") return '<span class="badge b-que">Cancelled</span>';
   return '<span class="badge b-que">' + (run.conclusion || run.status) + "</span>";
 }
+function stepBadge(s) {
+  if (s.status === "in_progress") return '<span class="badge b-run">Running</span>';
+  if (s.conclusion === "success") return '<span class="badge b-ok">OK</span>';
+  if (s.conclusion === "failure") return '<span class="badge b-bad">Failed</span>';
+  if (s.conclusion === "skipped") return '<span class="badge b-que">Skipped</span>';
+  return '<span class="badge b-que">' + (s.conclusion || s.status) + "</span>";
+}
 
-function renderRuns(el, runs) {
+function renderRuns(el, runs, limit) {
   el.innerHTML = "";
-  if (!runs.length) { el.innerHTML = '<div class="empty">No runs found yet.</div>'; return; }
-  runs.forEach(function (run) {
-    var d = document.createElement("div"); d.className = "run";
+  var list = limit ? runs.slice(0, limit) : runs;
+  if (!list.length) { el.innerHTML = '<div class="empty">No runs found yet.</div>'; return; }
+  list.forEach(function (run) {
+    var d = document.createElement("div"); d.className = "run clickable";
     var meta = document.createElement("div"); meta.className = "meta";
     var b = document.createElement("b"); b.textContent = run.name;
-    var s = document.createElement("small"); s.textContent = new Date(run.created_at).toLocaleString();
+    var s = document.createElement("small"); s.textContent = new Date(run.created_at).toLocaleString() + " · tap for log";
     meta.appendChild(b); meta.appendChild(s);
     var holder = document.createElement("span"); holder.innerHTML = badge(run);
-    var a = document.createElement("a"); a.textContent = "Open"; a.href = run.url; a.target = "_blank"; a.rel = "noopener";
-    d.appendChild(meta); d.appendChild(holder.firstChild); d.appendChild(a);
+    var chev = document.createElement("span"); chev.className = "chev"; chev.textContent = "›";
+    d.appendChild(meta); d.appendChild(holder.firstChild); d.appendChild(chev);
+    d.addEventListener("click", function () { openLogs(run); });
     el.appendChild(d);
   });
 }
 
 function loadRuns() {
-  if (!$("pin").value) return;
-  callApi({ action: "runs" }).then(function (data) {
-    renderRuns($("homeRuns"), data.runs.slice(0, 3));
-    renderRuns($("runsList"), data.runs);
-  }).catch(function () { /* stay silent on Home; Runs tab shows errors via button */ });
+  if (!$("pin").value) return Promise.resolve();
+  return callApi({ action: "runs" }).then(function (data) {
+    lastRuns = data.runs;
+    renderRuns($("homeRuns"), data.runs, 3);
+    renderRuns($("runsList"), data.runs, 0);
+  }).catch(function () {});
 }
 
 $("runsBtn").addEventListener("click", function () {
   var btn = $("runsBtn"); btn.disabled = true; btn.textContent = "Loading...";
   callApi({ action: "runs" }).then(function (data) {
-    renderRuns($("runsList"), data.runs);
-    renderRuns($("homeRuns"), data.runs.slice(0, 3));
+    lastRuns = data.runs;
+    renderRuns($("runsList"), data.runs, 0);
+    renderRuns($("homeRuns"), data.runs, 3);
   }).catch(function (e) {
     $("runsList").innerHTML = '<div class="empty">Error: ' + e.message + "</div>";
-  }).finally(function () { btn.disabled = false; btn.textContent = "Refresh runs"; });
+  }).finally(function () { btn.disabled = false; btn.textContent = "Refresh activity"; });
 });
+
+$("backBtn").addEventListener("click", function () { go("activity"); });
+
+function openLogs(run) {
+  go("logs");
+  $("logTitle").textContent = run.name;
+  $("logMeta").innerHTML = new Date(run.created_at).toLocaleString() + " · " + '<a href="' + run.url + '" target="_blank" rel="noopener">Open in GitHub</a>';
+  var body = $("logBody");
+  body.innerHTML = '<div class="empty">Loading log...</div>';
+  callApi({ action: "logs", runId: run.id }).then(function (data) {
+    body.innerHTML = "";
+    if (!data.jobs.length) { body.innerHTML = '<div class="empty">No jobs found for this run.</div>'; return; }
+    data.jobs.forEach(function (job) {
+      var h = document.createElement("h3");
+      h.style.margin = "12px 0 4px"; h.style.fontSize = "15px";
+      h.textContent = "Job: " + job.name;
+      body.appendChild(h);
+      job.steps.forEach(function (s) {
+        var row = document.createElement("div"); row.className = "step-row";
+        var n = document.createElement("span"); n.className = "n"; n.textContent = s.number + ".";
+        var nm = document.createElement("span"); nm.style.flex = "1"; nm.textContent = s.name;
+        var bd = document.createElement("span"); bd.innerHTML = stepBadge(s);
+        row.appendChild(n); row.appendChild(nm); row.appendChild(bd.firstChild);
+        body.appendChild(row);
+      });
+      var pre = document.createElement("pre");
+      pre.className = "log" + (job.conclusion === "failure" ? " failed" : "");
+      pre.textContent = job.log ? job.log : "(Log not available yet — a running job publishes its log after it finishes. Steps above are live.)";
+      body.appendChild(pre);
+    });
+  }).catch(function (e) {
+    body.innerHTML = '<div class="empty">Error loading log: ' + e.message + "</div>";
+  });
+}
 
 loadRuns();
 </script>
