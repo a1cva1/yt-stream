@@ -1,0 +1,26 @@
+name: Deploy Worker
+
+# Run this manually whenever yt-worker.js changes.
+# It deploys the "yt" Worker to Cloudflare with Wrangler.
+# Worker secrets (GH_TOKEN, PAGE_PIN) are set once in the Cloudflare
+# dashboard and are NOT touched by this deploy.
+#
+# Repo secrets needed (Settings > Secrets and variables > Actions):
+#   CLOUDFLARE_API_TOKEN   - token made from the "Edit Cloudflare Workers" template
+#   CLOUDFLARE_ACCOUNT_ID  - Cloudflare dashboard > Workers & Pages (right side)
+
+on:
+  workflow_dispatch:
+
+jobs:
+  deploy:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repo
+        uses: actions/checkout@v4
+
+      - name: Deploy Worker with Wrangler
+        uses: cloudflare/wrangler-action@v3
+        with:
+          apiToken: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          accountId: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
