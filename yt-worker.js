@@ -299,6 +299,15 @@ const PANEL_HTML = `<!DOCTYPE html>
   .link-row { display: flex; gap: 8px; margin-bottom: 8px; }
   .link-row input { flex: 1; }
   .link-row button { flex: 0 0 auto; width: 44px; border-radius: 10px; border: 1px solid var(--border); background: var(--surface2); color: var(--red2); font-size: 17px; font-weight: 700; cursor: pointer; }
+  .seg { display: flex; gap: 8px; margin: 4px 0 6px; }
+  .seg button { flex: 1; padding: 11px; border: 1.5px solid var(--border); background: var(--surface); border-radius: 10px; font-weight: 700; cursor: pointer; color: var(--text); font-size: 14px; }
+  .seg button.on { background: var(--blue); color: #fff; border-color: var(--blue); }
+  .row-loop-wrap { display: flex; align-items: center; gap: 5px; font-size: 12.5px; color: var(--muted); flex: 0 0 auto; }
+  .row-loop-wrap input { flex: none; }
+  .link-row .row-count { flex: 0 0 54px; width: 54px; }
+  input:disabled { opacity: .35; }
+  .merge-box { border: 1.5px solid var(--border); border-radius: 12px; padding: 6px 14px 12px; margin-top: 16px; background: var(--surface2); }
+  .merge-box input[type=checkbox] { width: auto; transform: scale(1.25); margin-right: 6px; }
   .add-row { display: flex; gap: 8px; flex-wrap: wrap; margin-top: 4px; }
 
   progress { width: 100%; height: 10px; margin-top: 10px; display: none; }
@@ -404,7 +413,12 @@ const PANEL_HTML = `<!DOCTYPE html>
 
     <div class="card">
       <div class="panel on" id="p-stream">
-        <label>Video files — links play in order, top to bottom</label>
+        <label>Stream format</label>
+        <div class="seg"><button type="button" class="fmt-btn on" data-fmt="long">Long — 16:9</button><button type="button" class="fmt-btn" data-fmt="short">Short — 9:16</button></div>
+        <label>Streaming Soon animation (minutes)</label>
+        <input id="in-anim_minutes" type="number" min="1" max="30" value="5">
+        <div class="hint">Every stream plays in this order: (1) animated STREAMING SOON screen, (2) your splash image with the STARTING IN countdown, (3) your videos, (4) a 2-minute ending screen with an end timer. Parts 1, 2 and 4 play once only — they are never part of any loop.</div>
+        <label>Video files — links play in order, top to bottom (1, 2, 3...). Tick Loop on a video to repeat it.</label>
         <div id="linkRows"></div>
         <div class="add-row">
           <button class="btn btn-ghost btn-small" id="addLinkBtn" type="button">+ Add files (more links)</button>
@@ -416,14 +430,17 @@ const PANEL_HTML = `<!DOCTYPE html>
         </div>
         <progress id="upBar" max="100" value="0"></progress>
         <div class="hint" id="upMsg">Uploaded files are stored in your R2 bucket and added to the list above automatically. Large files upload in chunks — keep this tab open until it finishes.</div>
-        <label>Play count — how many times the full set repeats (loop)</label>
-        <input id="in-loop_plays" type="number" min="1" max="20" value="1">
-        <div class="hint">1 = play once, no loop. One run can last at most about 5 hours 50 minutes in total — for example, a 40-minute set can repeat up to 8 times, a 35-minute set up to 9 times.</div>
-        <label>Splash image before the stream (optional)</label>
+        <label>Splash image (optional)</label>
         <input id="in-splash_url" placeholder="Drive share link of the splash image">
         <label>Splash countdown (minutes)</label>
         <input id="in-splash_minutes" type="number" min="1" max="30" value="5">
-        <div class="hint">The splash image shows with a big countdown timer, then your videos start. If the set loops, the splash plays again at the start of every round.</div>
+        <div class="hint">The splash image shows with STARTING IN written above a big countdown timer, then your videos start. If you give no image, a plain screen with the same timer is used. Total stream time (everything included) can be at most about 5 hours 50 minutes.</div>
+        <div class="merge-box">
+          <label><input type="checkbox" id="in-merge_loop">Merge loop — merge all videos into one and loop that</label>
+          <label>Merge loop count</label>
+          <input id="in-merge_plays" type="number" min="1" max="20" value="1" disabled>
+          <div class="hint">While Merge loop is ON, the per-video Loop toggles are switched off — only one kind of loop can run at a time. Merge loop applies to the videos only, never to the animation, splash or ending.</div>
+        </div>
       </div>
 
       <div class="panel" id="p-subchallenge">
@@ -554,12 +571,43 @@ function addLinkRow(value) {
     if (document.querySelectorAll(".link-row").length > 1) wrap.remove();
     else inp.value = "";
   });
-  wrap.appendChild(inp); wrap.appendChild(del);
+  var lw = document.createElement("label"); lw.className = "row-loop-wrap";
+  var tg = document.createElement("input"); tg.type = "checkbox"; tg.className = "row-loop";
+  var cnt = document.createElement("input"); cnt.type = "number"; cnt.className = "row-count";
+  cnt.min = "1"; cnt.max = "20"; cnt.value = "1"; cnt.disabled = true; cnt.title = "Times this video plays";
+  tg.addEventListener("change", function () { cnt.disabled = !tg.checked; });
+  lw.appendChild(tg);
+  lw.appendChild(document.createTextNode("Loop ×"));
+  lw.appendChild(cnt);
+  wrap.appendChild(inp); wrap.appendChild(lw); wrap.appendChild(del);
   $("linkRows").appendChild(wrap);
+  applyMergeState();
   return inp;
 }
 addLinkRow("");
 $("addLinkBtn").addEventListener("click", function () { var i = addLinkRow(""); i.focus(); });
+
+/* ---------- Format picker + merge loop exclusivity ---------- */
+var selectedFmt = "long";
+document.querySelectorAll(".fmt-btn").forEach(function (b) {
+  b.addEventListener("click", function () {
+    selectedFmt = b.getAttribute("data-fmt");
+    document.querySelectorAll(".fmt-btn").forEach(function (x) { x.classList.toggle("on", x === b); });
+  });
+});
+function applyMergeState() {
+  var m = $("in-merge_loop"); if (!m) return;
+  var on = m.checked;
+  $("in-merge_plays").disabled = !on;
+  var rows = document.querySelectorAll(".link-row");
+  for (var i = 0; i < rows.length; i++) {
+    var tg = rows[i].querySelector(".row-loop");
+    var cnt = rows[i].querySelector(".row-count");
+    if (tg) tg.disabled = on;
+    if (cnt) cnt.disabled = on || !(tg && tg.checked);
+  }
+}
+$("in-merge_loop").addEventListener("change", applyMergeState);
 
 function collectUrls() {
   var inputs = document.querySelectorAll(".link-input");
@@ -642,7 +690,19 @@ $("upBtn").addEventListener("click", function () {
 
 /* ---------- Start workflow ---------- */
 function collectInputs(wf) {
-  if (wf === "stream") return { video_urls: collectUrls().join("\\n"), loop_plays: ($("in-loop_plays").value.trim() || "1"), splash_url: $("in-splash_url").value.trim(), splash_minutes: ($("in-splash_minutes").value.trim() || "5") };
+  if (wf === "stream") {
+    var mergeOn = $("in-merge_loop").checked;
+    var counts = [];
+    var rows = document.querySelectorAll(".link-row");
+    for (var i = 0; i < rows.length; i++) {
+      var inp = rows[i].querySelector(".link-input");
+      if (!inp || !inp.value.trim()) continue;
+      var tg = rows[i].querySelector(".row-loop");
+      var cnt = rows[i].querySelector(".row-count");
+      counts.push(mergeOn ? "1" : ((tg && tg.checked) ? (cnt.value || "1") : "1"));
+    }
+    return { video_urls: collectUrls().join("\\n"), format: selectedFmt, anim_minutes: ($("in-anim_minutes").value.trim() || "5"), splash_url: $("in-splash_url").value.trim(), splash_minutes: ($("in-splash_minutes").value.trim() || "5"), loop_counts: counts.join(","), merge_loop: mergeOn ? "true" : "false", merge_plays: ($("in-merge_plays").value.trim() || "1") };
+  }
   if (wf === "subchallenge") return { channel_id: $("in-channel_id").value.trim() };
   if (wf === "avatar") {
     var inputs = { avatar_name: $("in-avatar_name").value.trim() || "MR. MASK" };
