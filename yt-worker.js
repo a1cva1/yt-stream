@@ -419,6 +419,11 @@ const PANEL_HTML = `<!DOCTYPE html>
         <label>Play count — how many times the full set repeats (loop)</label>
         <input id="in-loop_plays" type="number" min="1" max="20" value="1">
         <div class="hint">1 = play once, no loop. One run can last at most about 5 hours 50 minutes in total — for example, a 40-minute set can repeat up to 8 times, a 35-minute set up to 9 times.</div>
+        <label>Splash image before the stream (optional)</label>
+        <input id="in-splash_url" placeholder="Drive share link of the splash image">
+        <label>Splash countdown (minutes)</label>
+        <input id="in-splash_minutes" type="number" min="1" max="30" value="5">
+        <div class="hint">The splash image shows with a big countdown timer, then your videos start. If the set loops, the splash plays again at the start of every round.</div>
       </div>
 
       <div class="panel" id="p-subchallenge">
@@ -637,7 +642,7 @@ $("upBtn").addEventListener("click", function () {
 
 /* ---------- Start workflow ---------- */
 function collectInputs(wf) {
-  if (wf === "stream") return { video_urls: collectUrls().join("\\n"), loop_plays: ($("in-loop_plays").value.trim() || "1") };
+  if (wf === "stream") return { video_urls: collectUrls().join("\\n"), loop_plays: ($("in-loop_plays").value.trim() || "1"), splash_url: $("in-splash_url").value.trim(), splash_minutes: ($("in-splash_minutes").value.trim() || "5") };
   if (wf === "subchallenge") return { channel_id: $("in-channel_id").value.trim() };
   if (wf === "avatar") {
     var inputs = { avatar_name: $("in-avatar_name").value.trim() || "MR. MASK" };
