@@ -278,12 +278,12 @@ const PANEL_HTML = `<!DOCTYPE html>
   .kv b { color: var(--muted); font-weight: 600; }
   .kv span { text-align: right; word-break: break-all; }
 
-  label { display: block; font-size: 13px; color: var(--muted); margin: 14px 0 5px; font-weight: 600; }
+  label { display: block; font-size: 15.5px; color: var(--text); margin: 16px 0 6px; font-weight: 700; }
   label:first-child { margin-top: 0; }
-  input, select { width: 100%; padding: 12px; border-radius: 10px; border: 1px solid var(--border); background: var(--surface); color: var(--text); font-size: 15px; outline: none; font-family: inherit; }
+  input, select { width: 100%; padding: 13px; border-radius: 10px; border: 1px solid var(--border); background: var(--surface); color: var(--text); font-size: 16px; outline: none; font-family: inherit; }
   input:focus, select:focus { border-color: var(--red); }
   input[type="file"] { padding: 10px; background: var(--surface2); }
-  .hint { font-size: 12px; color: var(--muted); margin-top: 7px; line-height: 1.5; }
+  .hint { font-size: 13.5px; color: var(--muted); margin-top: 7px; line-height: 1.55; }
 
   .pick { display: grid; grid-template-columns: 1fr; gap: 10px; margin-bottom: 14px; }
   @media (min-width: 640px) { .pick { grid-template-columns: 1fr 1fr 1fr; } }
@@ -296,18 +296,27 @@ const PANEL_HTML = `<!DOCTYPE html>
   .panel { display: none; }
   .panel.on { display: block; }
 
-  .link-row { display: flex; gap: 8px; margin-bottom: 8px; }
-  .link-row input { flex: 1; }
-  .link-row button { flex: 0 0 auto; width: 44px; border-radius: 10px; border: 1px solid var(--border); background: var(--surface2); color: var(--red2); font-size: 17px; font-weight: 700; cursor: pointer; }
+  .link-row { border: 1.5px solid var(--border); border-radius: 12px; padding: 10px; margin-bottom: 10px; background: var(--surface); }
+  .link-top { display: flex; gap: 8px; }
+  .link-top input { flex: 1; min-width: 0; }
+  .link-top button { flex: 0 0 auto; width: 44px; border-radius: 10px; border: 1px solid var(--border); background: var(--surface2); color: var(--red2); font-size: 17px; font-weight: 700; cursor: pointer; }
+  .link-controls { display: flex; align-items: center; gap: 10px; margin-top: 10px; flex-wrap: wrap; }
+  .link-controls .lc-label { font-size: 15.5px; font-weight: 700; color: var(--text); }
+  .link-row .row-count { flex: 0 0 66px; width: 66px; font-size: 16px; padding: 9px; }
+  .link-controls .lc-times { font-size: 14px; color: var(--muted); }
   .seg { display: flex; gap: 8px; margin: 4px 0 6px; }
-  .seg button { flex: 1; padding: 11px; border: 1.5px solid var(--border); background: var(--surface); border-radius: 10px; font-weight: 700; cursor: pointer; color: var(--text); font-size: 14px; }
+  .seg button { flex: 1; padding: 13px; border: 1.5px solid var(--border); background: var(--surface); border-radius: 10px; font-weight: 700; cursor: pointer; color: var(--text); font-size: 15.5px; }
   .seg button.on { background: var(--blue); color: #fff; border-color: var(--blue); }
-  .row-loop-wrap { display: flex; align-items: center; gap: 5px; font-size: 12.5px; color: var(--muted); flex: 0 0 auto; }
-  .row-loop-wrap input { flex: none; }
-  .link-row .row-count { flex: 0 0 54px; width: 54px; }
+  .switch { position: relative; display: inline-block; width: 54px; height: 31px; flex: 0 0 auto; }
+  .switch input { opacity: 0; width: 0; height: 0; position: absolute; }
+  .switch .track { position: absolute; inset: 0; background: #c3cedb; border-radius: 999px; transition: .2s; cursor: pointer; }
+  .switch .track:before { content: ""; position: absolute; width: 25px; height: 25px; left: 3px; top: 3px; background: #fff; border-radius: 50%; transition: .2s; box-shadow: 0 1px 3px rgba(0,0,0,.3); }
+  .switch input:checked + .track { background: var(--blue); }
+  .switch input:checked + .track:before { transform: translateX(23px); }
+  .switch input:disabled + .track { opacity: .35; cursor: not-allowed; }
   input:disabled { opacity: .35; }
   .merge-box { border: 1.5px solid var(--border); border-radius: 12px; padding: 6px 14px 12px; margin-top: 16px; background: var(--surface2); }
-  .merge-box input[type=checkbox] { width: auto; transform: scale(1.25); margin-right: 6px; }
+  .merge-head { display: flex; align-items: center; gap: 12px; font-size: 16px; font-weight: 700; color: var(--text); margin: 12px 0 4px; cursor: pointer; }
   .add-row { display: flex; gap: 8px; flex-wrap: wrap; margin-top: 4px; }
 
   progress { width: 100%; height: 10px; margin-top: 10px; display: none; }
@@ -435,8 +444,15 @@ const PANEL_HTML = `<!DOCTYPE html>
         <label>Splash countdown (minutes)</label>
         <input id="in-splash_minutes" type="number" min="1" max="30" value="5">
         <div class="hint">The splash image shows with STARTING IN written above a big countdown timer, then your videos start. If you give no image, a plain screen with the same timer is used. Total stream time (everything included) can be at most about 5 hours 50 minutes.</div>
+        <label>Or upload the splash image directly from this device</label>
+        <input type="file" id="spFile" accept="image/*">
+        <div class="add-row">
+          <button class="btn btn-ghost btn-small" id="spBtn" type="button">Upload splash image</button>
+        </div>
+        <progress id="spBar" max="100" value="0"></progress>
+        <div class="hint" id="spMsg">The uploaded image link fills the splash box above automatically.</div>
         <div class="merge-box">
-          <label><input type="checkbox" id="in-merge_loop">Merge loop — merge all videos into one and loop that</label>
+          <label class="merge-head"><span class="switch"><input type="checkbox" id="in-merge_loop"><span class="track"></span></span><span>Merge loop — merge all videos into one and loop that</span></label>
           <label>Merge loop count</label>
           <input id="in-merge_plays" type="number" min="1" max="20" value="1" disabled>
           <div class="hint">While Merge loop is ON, the per-video Loop toggles are switched off — only one kind of loop can run at a time. Merge loop applies to the videos only, never to the animation, splash or ending.</div>
@@ -562,24 +578,29 @@ function callApi(payload) {
 /* ---------- Multi-link rows ---------- */
 function addLinkRow(value) {
   var wrap = document.createElement("div"); wrap.className = "link-row";
+  var top = document.createElement("div"); top.className = "link-top";
   var inp = document.createElement("input");
   inp.type = "text"; inp.className = "link-input";
   inp.placeholder = "Drive share link or Dropbox (dl=1) link";
   if (value) inp.value = value;
-  var del = document.createElement("button"); del.type = "button"; del.textContent = "×";
+  var del = document.createElement("button"); del.type = "button"; del.textContent = "\u00d7";
   del.addEventListener("click", function () {
     if (document.querySelectorAll(".link-row").length > 1) wrap.remove();
     else inp.value = "";
   });
-  var lw = document.createElement("label"); lw.className = "row-loop-wrap";
+  top.appendChild(inp); top.appendChild(del);
+  var controls = document.createElement("div"); controls.className = "link-controls";
+  var lc = document.createElement("span"); lc.className = "lc-label"; lc.textContent = "Loop";
+  var sw = document.createElement("label"); sw.className = "switch";
   var tg = document.createElement("input"); tg.type = "checkbox"; tg.className = "row-loop";
+  var track = document.createElement("span"); track.className = "track";
+  sw.appendChild(tg); sw.appendChild(track);
   var cnt = document.createElement("input"); cnt.type = "number"; cnt.className = "row-count";
   cnt.min = "1"; cnt.max = "20"; cnt.value = "1"; cnt.disabled = true; cnt.title = "Times this video plays";
+  var times = document.createElement("span"); times.className = "lc-times"; times.textContent = "times";
   tg.addEventListener("change", function () { cnt.disabled = !tg.checked; });
-  lw.appendChild(tg);
-  lw.appendChild(document.createTextNode("Loop ×"));
-  lw.appendChild(cnt);
-  wrap.appendChild(inp); wrap.appendChild(lw); wrap.appendChild(del);
+  controls.appendChild(lc); controls.appendChild(sw); controls.appendChild(cnt); controls.appendChild(times);
+  wrap.appendChild(top); wrap.appendChild(controls);
   $("linkRows").appendChild(wrap);
   applyMergeState();
   return inp;
@@ -686,6 +707,75 @@ $("upBtn").addEventListener("click", function () {
       }).catch(function () {});
     }
   }).finally(function () { btn.disabled = false; });
+});
+
+/* ---------- Splash image upload (same chunked route into R2) ---------- */
+function chunkUpload(file, bar, msgEl, onDone) {
+  var key = "", uploadId = "";
+  msgEl.textContent = "Starting upload of " + file.name + " ...";
+  fetch("/api/upload/init", {
+    method: "POST",
+    headers: upHeaders({ "Content-Type": "application/json" }),
+    body: JSON.stringify({ filename: file.name, contentType: file.type || "application/octet-stream" })
+  }).then(function (r) {
+    return r.json().then(function (d) { if (!r.ok || d.error) throw new Error(d.error || ("HTTP " + r.status)); return d; });
+  }).then(function (init) {
+    key = init.key; uploadId = init.uploadId;
+    var parts = [];
+    var total = Math.max(1, Math.ceil(file.size / CHUNK));
+    var idx = 0;
+    function next() {
+      if (idx >= total) {
+        return fetch("/api/upload/complete", {
+          method: "POST",
+          headers: upHeaders({ "Content-Type": "application/json" }),
+          body: JSON.stringify({ key: key, uploadId: uploadId, parts: parts })
+        }).then(function (r) {
+          return r.json().then(function (d) { if (!r.ok || d.error) throw new Error(d.error || ("HTTP " + r.status)); return d; });
+        }).then(function (done) {
+          bar.value = 100;
+          onDone(done.url);
+        });
+      }
+      var partNo = idx + 1;
+      var blob = file.slice(idx * CHUNK, Math.min(file.size, (idx + 1) * CHUNK));
+      return fetch("/api/upload/part", {
+        method: "POST",
+        headers: upHeaders({ "X-Key": key, "X-Upload-Id": uploadId, "X-Part": String(partNo) }),
+        body: blob
+      }).then(function (r) {
+        return r.json().then(function (d) { if (!r.ok || d.error) throw new Error(d.error || ("HTTP " + r.status)); return d; });
+      }).then(function (part) {
+        parts.push({ partNumber: part.partNumber, etag: part.etag });
+        idx++;
+        bar.value = Math.round((idx / total) * 100);
+        msgEl.textContent = "Uploading " + file.name + " — part " + idx + " of " + total + " (" + bar.value + "%)";
+        return next();
+      });
+    }
+    return next();
+  }).catch(function (e) {
+    msgEl.textContent = "Upload failed: " + e.message;
+    if (key && uploadId) {
+      fetch("/api/upload/abort", {
+        method: "POST",
+        headers: upHeaders({ "Content-Type": "application/json" }),
+        body: JSON.stringify({ key: key, uploadId: uploadId })
+      }).catch(function () {});
+    }
+  });
+}
+$("spBtn").addEventListener("click", function () {
+  var f = $("spFile").files[0];
+  if (!f) { $("spMsg").textContent = "Choose a splash image first."; return; }
+  if (!$("pin").value) { $("spMsg").textContent = "Set your PIN in the Settings tab first."; return; }
+  var btn = $("spBtn"); btn.disabled = true;
+  var bar = $("spBar"); bar.style.display = "block"; bar.value = 0;
+  chunkUpload(f, bar, $("spMsg"), function (url) {
+    $("in-splash_url").value = url;
+    $("spMsg").textContent = "Splash image uploaded — its link is now in the splash box above.";
+    btn.disabled = false;
+  });
 });
 
 /* ---------- Start workflow ---------- */
