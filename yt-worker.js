@@ -475,7 +475,7 @@ const PANEL_HTML = `<!DOCTYPE html>
 
       <button class="btn btn-red btn-big" id="startBtn">GO LIVE — Start workflow</button>
       <div id="msg"></div>
-      <div class="note"><b>One more step after starting:</b> YouTube holds the feed until you press <b>Go Live</b> in YouTube Studio — auto-start is off. You can follow the run step by step on the Activity page.</div>
+      <div class="note"><b>One more step after starting:</b> YouTube holds the feed until you press <b>Go Live</b> in YouTube Studio — auto-start is off. You can follow the run step by step on the Activity page. <b>Preparation takes time:</b> downloading and converting your videos can take around 10 minutes before anything reaches YouTube — that wait is normal, do not cancel the run.</div>
     </div>
   </section>
 
