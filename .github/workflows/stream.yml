@@ -12,6 +12,15 @@ on:
         required: false
         default: "1"
         type: string
+      splash_url:
+        description: "Optional splash image link (Drive share link, Dropbox or direct). Shown with a countdown timer before the videos."
+        required: false
+        type: string
+      splash_minutes:
+        description: "Splash countdown length in minutes (only used when a splash image link is given)."
+        required: false
+        default: "5"
+        type: string
 
 jobs:
   stream:
@@ -21,13 +30,15 @@ jobs:
       - name: Install ffmpeg
         run: |
           sudo apt-get update
-          sudo apt-get install -y ffmpeg
+          sudo apt-get install -y ffmpeg fonts-dejavu-core
 
       - name: Download all files and stream
         env:
           STREAM_KEY: ${{ secrets.STREAM_KEY }}
           VIDEO_URLS: ${{ inputs.video_urls }}
           LOOP_PLAYS: ${{ inputs.loop_plays }}
+          SPLASH_URL: ${{ inputs.splash_url }}
+          SPLASH_MINUTES: ${{ inputs.splash_minutes }}
         run: |
           set -e
           if [ -z "$STREAM_KEY" ]; then
@@ -55,8 +66,31 @@ jobs:
             exit 1
           fi
           echo "Downloaded $i file(s)."
-          if [ "$i" -eq 1 ]; then
-            cp parts/part001.mp4 combined.mp4
+          if [ -n "$SPLASH_URL" ]; then
+            echo "Downloading splash image: $SPLASH_URL"
+            if echo "$SPLASH_URL" | grep -q "drive.google.com"; then
+              python3 -m gdown --fuzzy "$SPLASH_URL" -O splash_src || echo "Splash download failed - continuing without splash."
+            else
+              curl -L --fail -o splash_src "$SPLASH_URL" || echo "Splash download failed - continuing without splash."
+            fi
+            if [ -f splash_src ]; then
+              MINS="${SPLASH_MINUTES:-5}"
+              case "$MINS" in ''|*[!0-9]*) MINS=5 ;; esac
+              if [ "$MINS" -lt 1 ]; then MINS=1; fi
+              if [ "$MINS" -gt 30 ]; then MINS=30; fi
+              SECS=$((MINS*60))
+              W=$(ffprobe -v error -select_streams v:0 -show_entries stream=width -of csv=p=0 parts/part001.mp4 || echo 1920)
+              H=$(ffprobe -v error -select_streams v:0 -show_entries stream=height -of csv=p=0 parts/part001.mp4 || echo 1080)
+              [ -z "$W" ] && W=1920
+              [ -z "$H" ] && H=1080
+              echo "Building splash video: ${W}x${H}, $SECS seconds"
+              ffmpeg -y -loop 1 -i splash_src -f lavfi -i anullsrc=channel_layout=stereo:sample_rate=44100 -t $SECS -vf "scale=$W:$H:force_original_aspect_ratio=decrease,pad=$W:$H:(ow-iw)/2:(oh-ih)/2,drawtext=fontfile=/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf:text='STREAM STARTING SOON':fontcolor=white:fontsize=$((H/12)):x=(w-text_w)/2:y=h*0.16:borderw=2:bordercolor=black,drawtext=fontfile=/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf:text='%{eif\\:$SECS-t\\:d}':fontcolor=white:fontsize=$((H/5)):x=(w-text_w)/2:y=(h-text_h)/2:borderw=3:bordercolor=black,format=yuv420p" -c:v libx264 -preset veryfast -b:v 4500k -c:a aac -b:a 128k parts/part000.mp4 || echo "Splash build failed - continuing without splash."
+              ls -la parts/part000.mp4 || true
+            fi
+          fi
+          TOTAL=$(ls parts/*.mp4 | wc -l)
+          if [ "$TOTAL" -eq 1 ]; then
+            cp parts/*.mp4 combined.mp4
           else
             ls parts/*.mp4 | sort | sed "s/^/file '/;s/$/'/" > list.txt
             cat list.txt
