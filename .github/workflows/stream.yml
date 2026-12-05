@@ -81,7 +81,7 @@ jobs:
             out=$(printf "parts/v%02d.mp4" "$i")
             echo "Downloading video $i: $url"
             if echo "$url" | grep -q "drive.google.com"; then
-              python3 -m gdown --fuzzy "$url" -O "$out"
+              python3 -m gdown "$url" -O "$out"
             else
               curl -L --fail -o "$out" "$url"
             fi
@@ -96,7 +96,7 @@ jobs:
           if [ -n "$SPLASH_URL" ]; then
             echo "Downloading splash image: $SPLASH_URL"
             if echo "$SPLASH_URL" | grep -q "drive.google.com"; then
-              python3 -m gdown --fuzzy "$SPLASH_URL" -O splash_src || true
+              python3 -m gdown "$SPLASH_URL" -O splash_src || true
             else
               curl -L --fail -o splash_src "$SPLASH_URL" || true
             fi
