@@ -4,22 +4,42 @@ on:
   workflow_dispatch:
     inputs:
       video_urls:
-        description: "Video links, ONE PER LINE (intro already inside the videos). Google Drive share links or Dropbox dl=1 links. Multiple files play back-to-back in order."
+        description: "Video links, ONE PER LINE. They play in order: line 1 first, then line 2, and so on."
         required: true
         type: string
-      loop_plays:
-        description: "How many times to play the full set of files (1 = no loop). Total runtime cap is about 5h50m."
+      format:
+        description: "Stream format: long (16:9) or short (9:16). The generated screens use this size."
         required: false
-        default: "1"
+        default: "long"
+        type: string
+      anim_minutes:
+        description: "Streaming Soon animation length in minutes. Plays once, before the splash."
+        required: false
+        default: "5"
         type: string
       splash_url:
-        description: "Optional splash image link (Drive share link, Dropbox or direct). Shown with a countdown timer before the videos."
+        description: "Optional splash image link. Shown with a STARTING IN countdown before the videos."
         required: false
         type: string
       splash_minutes:
-        description: "Splash countdown length in minutes (only used when a splash image link is given)."
+        description: "Splash countdown length in minutes."
         required: false
         default: "5"
+        type: string
+      loop_counts:
+        description: "Per-video loop counts, comma separated, same order as the links (e.g. 1,2,1). Ignored when merge loop is on."
+        required: false
+        default: ""
+        type: string
+      merge_loop:
+        description: "true = merge all videos into one and loop that. While on, per-video loops are off."
+        required: false
+        default: "false"
+        type: string
+      merge_plays:
+        description: "How many times the merged video plays (only when merge loop is true)."
+        required: false
+        default: "1"
         type: string
 
 jobs:
@@ -32,28 +52,34 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y ffmpeg fonts-dejavu-core
 
-      - name: Download all files and stream
+      - name: Build the stream and go live
         env:
           STREAM_KEY: ${{ secrets.STREAM_KEY }}
           VIDEO_URLS: ${{ inputs.video_urls }}
-          LOOP_PLAYS: ${{ inputs.loop_plays }}
+          FORMAT: ${{ inputs.format }}
+          ANIM_MINUTES: ${{ inputs.anim_minutes }}
           SPLASH_URL: ${{ inputs.splash_url }}
           SPLASH_MINUTES: ${{ inputs.splash_minutes }}
+          LOOP_COUNTS: ${{ inputs.loop_counts }}
+          MERGE_LOOP: ${{ inputs.merge_loop }}
+          MERGE_PLAYS: ${{ inputs.merge_plays }}
         run: |
           set -e
           if [ -z "$STREAM_KEY" ]; then
             echo "STREAM_KEY secret is not set. Add it under repo Settings > Secrets and variables > Actions."
             exit 1
           fi
-          python3 -m pip install -q gdown
-          mkdir -p parts
+          python3 -m pip install -q gdown pillow
+          mkdir -p parts frames_splash frames_end
+          if [ "$FORMAT" = "short" ]; then W=1080; H=1920; else W=1920; H=1080; fi
+          echo "Format canvas: ${W}x${H}"
           i=0
           while IFS= read -r url; do
             url="$(printf '%s' "$url" | tr -d '\r' | sed -e 's/^[[:space:]]*//' -e 's/[[:space:]]*$//')"
             [ -z "$url" ] && continue
             i=$((i+1))
-            out=$(printf "parts/part%03d.mp4" "$i")
-            echo "Downloading file $i: $url"
+            out=$(printf "parts/v%02d.mp4" "$i")
+            echo "Downloading video $i: $url"
             if echo "$url" | grep -q "drive.google.com"; then
               python3 -m gdown --fuzzy "$url" -O "$out"
             else
@@ -65,43 +91,112 @@ jobs:
             echo "No video URLs given."
             exit 1
           fi
-          echo "Downloaded $i file(s)."
+          echo "Downloaded $i video(s)."
+          HAVE_SPLASH=0
           if [ -n "$SPLASH_URL" ]; then
             echo "Downloading splash image: $SPLASH_URL"
             if echo "$SPLASH_URL" | grep -q "drive.google.com"; then
-              python3 -m gdown --fuzzy "$SPLASH_URL" -O splash_src || echo "Splash download failed - continuing without splash."
+              python3 -m gdown --fuzzy "$SPLASH_URL" -O splash_src || true
             else
-              curl -L --fail -o splash_src "$SPLASH_URL" || echo "Splash download failed - continuing without splash."
+              curl -L --fail -o splash_src "$SPLASH_URL" || true
             fi
-            if [ -f splash_src ]; then
-              MINS="${SPLASH_MINUTES:-5}"
-              case "$MINS" in ''|*[!0-9]*) MINS=5 ;; esac
-              if [ "$MINS" -lt 1 ]; then MINS=1; fi
-              if [ "$MINS" -gt 30 ]; then MINS=30; fi
-              SECS=$((MINS*60))
-              W=$(ffprobe -v error -select_streams v:0 -show_entries stream=width -of csv=p=0 parts/part001.mp4 || echo 1920)
-              H=$(ffprobe -v error -select_streams v:0 -show_entries stream=height -of csv=p=0 parts/part001.mp4 || echo 1080)
-              [ -z "$W" ] && W=1920
-              [ -z "$H" ] && H=1080
-              echo "Building splash video: ${W}x${H}, $SECS seconds"
-              ffmpeg -y -loop 1 -i splash_src -f lavfi -i anullsrc=channel_layout=stereo:sample_rate=44100 -t $SECS -vf "scale=$W:$H:force_original_aspect_ratio=decrease,pad=$W:$H:(ow-iw)/2:(oh-ih)/2,drawtext=fontfile=/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf:text='STREAM STARTING SOON':fontcolor=white:fontsize=$((H/12)):x=(w-text_w)/2:y=h*0.16:borderw=2:bordercolor=black,drawtext=fontfile=/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf:text='%{eif\\:$SECS-t\\:d}':fontcolor=white:fontsize=$((H/5)):x=(w-text_w)/2:y=(h-text_h)/2:borderw=3:bordercolor=black,format=yuv420p" -c:v libx264 -preset veryfast -b:v 4500k -c:a aac -b:a 128k parts/part000.mp4 || echo "Splash build failed - continuing without splash."
-              ls -la parts/part000.mp4 || true
-            fi
+            if [ -f splash_src ]; then HAVE_SPLASH=1; fi
           fi
-          TOTAL=$(ls parts/*.mp4 | wc -l)
-          if [ "$TOTAL" -eq 1 ]; then
-            cp parts/*.mp4 combined.mp4
+          mins() { v="${1:-5}"; case "$v" in ''|*[!0-9]*) v=5 ;; esac; if [ "$v" -lt 1 ]; then v=1; fi; if [ "$v" -gt 30 ]; then v=30; fi; echo "$v"; }
+          ANIM_MIN=$(mins "$ANIM_MINUTES")
+          SPLASH_MIN=$(mins "$SPLASH_MINUTES")
+          SPLASH_SECS=$((SPLASH_MIN*60))
+          cat > render.py <<'PYEOF'
+          import sys
+          from PIL import Image, ImageDraw, ImageFont
+          W = int(sys.argv[1]); H = int(sys.argv[2]); SPLASH_SECS = int(sys.argv[3]); HAVE = sys.argv[4] == "1"
+          FONT = "/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf"
+          def font(sz):
+              try:
+                  return ImageFont.truetype(FONT, sz)
+              except Exception:
+                  return ImageFont.load_default()
+          def gradient(top, bottom):
+              col = Image.new("RGB", (1, H))
+              for y in range(H):
+                  t = y / max(1, H - 1)
+                  col.putpixel((0, y), tuple(int(top[i] + (bottom[i] - top[i]) * t) for i in range(3)))
+              return col.resize((W, H))
+          def center(d, text, fnt, y, fill):
+              box = d.textbbox((0, 0), text, font=fnt)
+              tw = box[2] - box[0]
+              d.text(((W - tw) / 2, y), text, font=fnt, fill=fill, stroke_width=max(2, H // 360), stroke_fill=(0, 0, 0))
+          if HAVE:
+              try:
+                  src = Image.open("splash_src").convert("RGB")
+                  sw, sh = src.size
+                  scale = max(W / sw, H / sh)
+                  src = src.resize((int(sw * scale) + 1, int(sh * scale) + 1))
+                  x = (src.size[0] - W) // 2; y = (src.size[1] - H) // 2
+                  bg = src.crop((x, y, x + W, y + H))
+                  bg = Image.blend(bg, Image.new("RGB", (W, H), (0, 0, 0)), 0.25)
+              except Exception:
+                  bg = gradient((11, 16, 38), (18, 58, 122))
+          else:
+              bg = gradient((11, 16, 38), (18, 58, 122))
+          f_title = font(int(H * 0.075)); f_timer = font(int(H * 0.17))
+          for s in range(SPLASH_SECS):
+              rem = SPLASH_SECS - s
+              img = bg.copy(); d = ImageDraw.Draw(img)
+              center(d, "STARTING IN", f_title, int(H * 0.30), (255, 255, 255))
+              center(d, "%02d:%02d" % (rem // 60, rem % 60), f_timer, int(H * 0.44), (255, 255, 255))
+              img.save("frames_splash/%04d.jpg" % s, quality=88)
+          end_bg = gradient((10, 10, 14), (32, 32, 48))
+          f_end = font(int(H * 0.11)); f_sub = font(int(H * 0.048))
+          for s in range(120):
+              rem = 120 - s
+              img = end_bg.copy(); d = ImageDraw.Draw(img)
+              center(d, "STREAM ENDED", f_end, int(H * 0.36), (255, 255, 255))
+              center(d, "Thanks for watching", f_sub, int(H * 0.52), (190, 205, 230))
+              center(d, "Stream ends in %02d:%02d" % (rem // 60, rem % 60), f_sub, int(H * 0.62), (160, 175, 200))
+              img.save("frames_end/%04d.jpg" % s, quality=88)
+          print("Splash and ending frames rendered.")
+          PYEOF
+          python3 render.py "$W" "$H" "$SPLASH_SECS" "$HAVE_SPLASH"
+          FONT=/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf
+          echo "Building Streaming Soon animation ($ANIM_MIN min)..."
+          ffmpeg -y -f lavfi -i "gradients=s=${W}x${H}:r=30:c0=0x0b1026:c1=0x16407c:c2=0x0b1026:c3=0x1a5fb4:speed=0.03" -f lavfi -i anullsrc=channel_layout=stereo:sample_rate=44100 -t $((ANIM_MIN*60)) -vf "drawtext=fontfile=$FONT:text='STREAMING SOON':fontcolor=white:fontsize=$((H/9)):x=(w-text_w)/2:y=(h-text_h)/2:borderw=3:bordercolor=black,drawtext=fontfile=$FONT:text='Please wait, the stream is about to begin':fontcolor=0xbfd9ff:fontsize=$((H/28)):x=(w-text_w)/2:y=(h/2)+$((H/10)):borderw=2:bordercolor=black,format=yuv420p" -c:v libx264 -preset veryfast -b:v 4500k -c:a aac -b:a 128k seg_anim.mp4 || \
+          ffmpeg -y -f lavfi -i "color=c=0x0b1026:s=${W}x${H}:r=30" -f lavfi -i anullsrc=channel_layout=stereo:sample_rate=44100 -t $((ANIM_MIN*60)) -vf "drawtext=fontfile=$FONT:text='STREAMING SOON':fontcolor=white:fontsize=$((H/9)):x=(w-text_w)/2:y=(h-text_h)/2:borderw=3:bordercolor=black,format=yuv420p" -c:v libx264 -preset veryfast -b:v 4500k -c:a aac -b:a 128k seg_anim.mp4
+          echo "Building splash video ($SPLASH_MIN min)..."
+          ffmpeg -y -framerate 1 -i frames_splash/%04d.jpg -f lavfi -i anullsrc=channel_layout=stereo:sample_rate=44100 -vf "fps=30,format=yuv420p" -c:v libx264 -preset veryfast -b:v 4500k -c:a aac -b:a 128k -shortest seg_splash.mp4
+          echo "Building ending video (2 min)..."
+          ffmpeg -y -framerate 1 -i frames_end/%04d.jpg -f lavfi -i anullsrc=channel_layout=stereo:sample_rate=44100 -vf "fps=30,format=yuv420p" -c:v libx264 -preset veryfast -b:v 4500k -c:a aac -b:a 128k -shortest seg_end.mp4
+          ls -la seg_anim.mp4 seg_splash.mp4 seg_end.mp4
+          : > list.txt
+          echo "file '$PWD/seg_anim.mp4'" >> list.txt
+          echo "file '$PWD/seg_splash.mp4'" >> list.txt
+          if [ "$MERGE_LOOP" = "true" ]; then
+            : > vlist.txt
+            for f in parts/v*.mp4; do echo "file '$PWD/$f'" >> vlist.txt; done
+            ffmpeg -y -f concat -safe 0 -i vlist.txt -c copy merged.mp4 || \
+            ffmpeg -y -f concat -safe 0 -i vlist.txt -vf "scale=$W:$H:force_original_aspect_ratio=decrease,pad=$W:$H:(ow-iw)/2:(oh-ih)/2,fps=30,format=yuv420p" -c:v libx264 -preset veryfast -b:v 4500k -c:a aac -b:a 128k merged.mp4
+            MP="${MERGE_PLAYS:-1}"
+            case "$MP" in ''|*[!0-9]*) MP=1 ;; esac
+            if [ "$MP" -lt 1 ]; then MP=1; fi
+            if [ "$MP" -gt 20 ]; then MP=20; fi
+            echo "Merge loop: the merged video plays $MP time(s)."
+            for ((k=0; k<MP; k++)); do echo "file '$PWD/merged.mp4'" >> list.txt; done
           else
-            ls parts/*.mp4 | sort | sed "s/^/file '/;s/$/'/" > list.txt
-            cat list.txt
-            ffmpeg -y -f concat -safe 0 -i list.txt -c copy combined.mp4 || \
-            ffmpeg -y -f concat -safe 0 -i list.txt -c:v libx264 -preset veryfast -b:v 4500k -maxrate 4500k -bufsize 9000k -pix_fmt yuv420p -c:a aac -b:a 128k combined.mp4
+            IFS=',' read -ra COUNTS <<< "${LOOP_COUNTS:-}"
+            idx=0
+            for f in parts/v*.mp4; do
+              c="${COUNTS[$idx]:-1}"
+              case "$c" in ''|*[!0-9]*) c=1 ;; esac
+              if [ "$c" -lt 1 ]; then c=1; fi
+              if [ "$c" -gt 20 ]; then c=20; fi
+              echo "Video $((idx+1)) plays $c time(s)."
+              for ((k=0; k<c; k++)); do echo "file '$PWD/$f'" >> list.txt; done
+              idx=$((idx+1))
+            done
           fi
-          ls -la combined.mp4
-          PLAYS="${LOOP_PLAYS:-1}"
-          case "$PLAYS" in ''|*[!0-9]*) PLAYS=1 ;; esac
-          if [ "$PLAYS" -lt 1 ]; then PLAYS=1; fi
-          LOOPARG=$((PLAYS-1))
-          echo "Going live - playing the set $PLAYS time(s)..."
-          ffmpeg -re -stream_loop $LOOPARG -i combined.mp4 -c copy -f flv "rtmps://a.rtmps.youtube.com/live2/$STREAM_KEY" || \
-          ffmpeg -re -stream_loop $LOOPARG -i combined.mp4 -c:v libx264 -preset veryfast -b:v 4500k -maxrate 4500k -bufsize 9000k -pix_fmt yuv420p -c:a aac -b:a 128k -f flv "rtmps://a.rtmps.youtube.com/live2/$STREAM_KEY"
+          echo "file '$PWD/seg_end.mp4'" >> list.txt
+          echo "Final stream order:"
+          cat list.txt
+          echo "Going live..."
+          ffmpeg -re -f concat -safe 0 -i list.txt -c copy -f flv "rtmps://a.rtmps.youtube.com/live2/$STREAM_KEY" || \
+          ffmpeg -re -f concat -safe 0 -i list.txt -vf "scale=$W:$H:force_original_aspect_ratio=decrease,pad=$W:$H:(ow-iw)/2:(oh-ih)/2,fps=30,format=yuv420p" -c:v libx264 -preset veryfast -b:v 4500k -maxrate 4500k -bufsize 9000k -c:a aac -b:a 128k -f flv "rtmps://a.rtmps.youtube.com/live2/$STREAM_KEY"
