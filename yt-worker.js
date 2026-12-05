@@ -416,6 +416,9 @@ const PANEL_HTML = `<!DOCTYPE html>
         </div>
         <progress id="upBar" max="100" value="0"></progress>
         <div class="hint" id="upMsg">Uploaded files are stored in your R2 bucket and added to the list above automatically. Large files upload in chunks — keep this tab open until it finishes.</div>
+        <label>Play count — how many times the full set repeats (loop)</label>
+        <input id="in-loop_plays" type="number" min="1" max="20" value="1">
+        <div class="hint">1 = play once, no loop. One run can last at most about 5 hours 50 minutes in total — for example, a 40-minute set can repeat up to 8 times, a 35-minute set up to 9 times.</div>
       </div>
 
       <div class="panel" id="p-subchallenge">
@@ -634,7 +637,7 @@ $("upBtn").addEventListener("click", function () {
 
 /* ---------- Start workflow ---------- */
 function collectInputs(wf) {
-  if (wf === "stream") return { video_urls: collectUrls().join("\\n") };
+  if (wf === "stream") return { video_urls: collectUrls().join("\\n"), loop_plays: ($("in-loop_plays").value.trim() || "1") };
   if (wf === "subchallenge") return { channel_id: $("in-channel_id").value.trim() };
   if (wf === "avatar") {
     var inputs = { avatar_name: $("in-avatar_name").value.trim() || "MR. MASK" };
