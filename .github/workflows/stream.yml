@@ -126,6 +126,16 @@ jobs:
               box = d.textbbox((0, 0), text, font=fnt)
               tw = box[2] - box[0]
               d.text(((W - tw) / 2, y), text, font=fnt, fill=fill, stroke_width=max(2, H // 360), stroke_fill=(0, 0, 0))
+          def fit(text, size):
+              probe = ImageDraw.Draw(Image.new("RGB", (8, 8)))
+              f = font(size)
+              while size > 10:
+                  box = probe.textbbox((0, 0), text, font=f)
+                  if box[2] - box[0] <= W * 0.92:
+                      return f
+                  size = int(size * 0.92)
+                  f = font(size)
+              return f
           if HAVE:
               try:
                   src = Image.open("splash_src").convert("RGB")
@@ -139,7 +149,7 @@ jobs:
                   bg = gradient((11, 16, 38), (18, 58, 122))
           else:
               bg = gradient((11, 16, 38), (18, 58, 122))
-          f_title = font(int(H * 0.075)); f_timer = font(int(H * 0.17))
+          f_title = fit("STARTING IN", int(H * 0.075)); f_timer = fit("00:00", int(H * 0.17))
           for s in range(SPLASH_SECS):
               rem = SPLASH_SECS - s
               img = bg.copy(); d = ImageDraw.Draw(img)
@@ -147,7 +157,7 @@ jobs:
               center(d, "%02d:%02d" % (rem // 60, rem % 60), f_timer, int(H * 0.44), (255, 255, 255))
               img.save("frames_splash/%04d.jpg" % s, quality=88)
           end_bg = gradient((10, 10, 14), (32, 32, 48))
-          f_end = font(int(H * 0.11)); f_sub = font(int(H * 0.048))
+          f_end = fit("STREAM ENDED", int(H * 0.11)); f_sub = fit("Stream ends in 00:00", int(H * 0.048))
           for s in range(120):
               rem = 120 - s
               img = end_bg.copy(); d = ImageDraw.Draw(img)
@@ -159,9 +169,18 @@ jobs:
           PYEOF
           python3 render.py "$W" "$H" "$SPLASH_SECS" "$HAVE_SPLASH"
           FONT=/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf
-          echo "Building Streaming Soon animation ($ANIM_MIN min)..."
-          ffmpeg -y -f lavfi -i "gradients=s=${W}x${H}:r=30:c0=0x0b1026:c1=0x16407c:c2=0x0b1026:c3=0x1a5fb4:speed=0.03" -f lavfi -i anullsrc=channel_layout=stereo:sample_rate=44100 -t $((ANIM_MIN*60)) -vf "drawtext=fontfile=$FONT:text='STREAMING SOON':fontcolor=white:fontsize=$((H/9)):x=(w-text_w)/2:y=(h-text_h)/2:borderw=3:bordercolor=black,drawtext=fontfile=$FONT:text='Please wait, the stream is about to begin':fontcolor=0xbfd9ff:fontsize=$((H/28)):x=(w-text_w)/2:y=(h/2)+$((H/10)):borderw=2:bordercolor=black,format=yuv420p" -c:v libx264 -preset veryfast -b:v 4500k -c:a aac -b:a 128k seg_anim.mp4 || \
-          ffmpeg -y -f lavfi -i "color=c=0x0b1026:s=${W}x${H}:r=30" -f lavfi -i anullsrc=channel_layout=stereo:sample_rate=44100 -t $((ANIM_MIN*60)) -vf "drawtext=fontfile=$FONT:text='STREAMING SOON':fontcolor=white:fontsize=$((H/9)):x=(w-text_w)/2:y=(h-text_h)/2:borderw=3:bordercolor=black,format=yuv420p" -c:v libx264 -preset veryfast -b:v 4500k -c:a aac -b:a 128k seg_anim.mp4
+          if [ "$FORMAT" = "short" ]; then
+            T1=$((W/7)); if [ "$T1" -gt $((H/10)) ]; then T1=$((H/10)); fi
+            SUB=$((W/26))
+            VF="drawtext=fontfile=$FONT:text='STREAMING':fontcolor=white:fontsize=$T1:x=(w-text_w)/2:y=h*0.36:borderw=3:bordercolor=black,drawtext=fontfile=$FONT:text='SOON':fontcolor=white:fontsize=$T1:x=(w-text_w)/2:y=h*0.36+$T1+24:borderw=3:bordercolor=black,drawtext=fontfile=$FONT:text='Please wait, the stream is about to begin':fontcolor=0xbfd9ff:fontsize=$SUB:x=(w-text_w)/2:y=h*0.64:borderw=2:bordercolor=black,format=yuv420p"
+          else
+            T1=$((W/11)); if [ "$T1" -gt $((H/6)) ]; then T1=$((H/6)); fi
+            SUB=$((W/44)); if [ "$SUB" -lt 24 ]; then SUB=24; fi
+            VF="drawtext=fontfile=$FONT:text='STREAMING SOON':fontcolor=white:fontsize=$T1:x=(w-text_w)/2:y=(h-text_h)/2:borderw=3:bordercolor=black,drawtext=fontfile=$FONT:text='Please wait, the stream is about to begin':fontcolor=0xbfd9ff:fontsize=$SUB:x=(w-text_w)/2:y=(h/2)+$((H/10)):borderw=2:bordercolor=black,format=yuv420p"
+          fi
+          echo "Building Streaming Soon animation ($ANIM_MIN min, format $FORMAT)..."
+          ffmpeg -y -f lavfi -i "gradients=s=${W}x${H}:r=30:c0=0x0b1026:c1=0x16407c:c2=0x0b1026:c3=0x1a5fb4:speed=0.03" -f lavfi -i anullsrc=channel_layout=stereo:sample_rate=44100 -t $((ANIM_MIN*60)) -vf "$VF" -c:v libx264 -preset veryfast -b:v 4500k -c:a aac -b:a 128k seg_anim.mp4 || \
+          ffmpeg -y -f lavfi -i "color=c=0x0b1026:s=${W}x${H}:r=30" -f lavfi -i anullsrc=channel_layout=stereo:sample_rate=44100 -t $((ANIM_MIN*60)) -vf "$VF" -c:v libx264 -preset veryfast -b:v 4500k -c:a aac -b:a 128k seg_anim.mp4
           echo "Building splash video ($SPLASH_MIN min)..."
           ffmpeg -y -framerate 1 -i frames_splash/%04d.jpg -f lavfi -i anullsrc=channel_layout=stereo:sample_rate=44100 -vf "fps=30,format=yuv420p" -c:v libx264 -preset veryfast -b:v 4500k -c:a aac -b:a 128k -shortest seg_splash.mp4
           echo "Building ending video (2 min)..."
