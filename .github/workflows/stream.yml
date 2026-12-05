@@ -3,38 +3,61 @@ name: Stream to YouTube
 on:
   workflow_dispatch:
     inputs:
-      video_url:
-        description: "Video link (intro already inside the video). Google Drive share link or Dropbox dl=1 link both work"
+      video_urls:
+        description: "Video links, ONE PER LINE (intro already inside the videos). Google Drive share links or Dropbox dl=1 links. Multiple files play back-to-back in order."
         required: true
         type: string
 
 jobs:
   stream:
     runs-on: ubuntu-latest
+    timeout-minutes: 350
     steps:
       - name: Install ffmpeg
         run: |
           sudo apt-get update
           sudo apt-get install -y ffmpeg
 
-      - name: Stream
+      - name: Download all files and stream
         env:
           STREAM_KEY: ${{ secrets.STREAM_KEY }}
-          VIDEO_URL: ${{ inputs.video_url }}
+          VIDEO_URLS: ${{ inputs.video_urls }}
         run: |
           set -e
           if [ -z "$STREAM_KEY" ]; then
             echo "STREAM_KEY secret is not set. Add it under repo Settings > Secrets and variables > Actions."
             exit 1
           fi
-          if echo "$VIDEO_URL" | grep -q "drive.google.com"; then
-            echo "Google Drive link detected - downloading with gdown..."
-            python3 -m pip install -q gdown
-            python3 -m gdown --fuzzy "$VIDEO_URL" -O video.mp4
-          else
-            curl -L --fail -o video.mp4 "$VIDEO_URL"
+          python3 -m pip install -q gdown
+          mkdir -p parts
+          i=0
+          while IFS= read -r url; do
+            url="$(printf '%s' "$url" | tr -d '\r' | sed -e 's/^[[:space:]]*//' -e 's/[[:space:]]*$//')"
+            [ -z "$url" ] && continue
+            i=$((i+1))
+            out=$(printf "parts/part%03d.mp4" "$i")
+            echo "Downloading file $i: $url"
+            if echo "$url" | grep -q "drive.google.com"; then
+              python3 -m gdown --fuzzy "$url" -O "$out"
+            else
+              curl -L --fail -o "$out" "$url"
+            fi
+            ls -la "$out"
+          done <<< "$VIDEO_URLS"
+          if [ "$i" -eq 0 ]; then
+            echo "No video URLs given."
+            exit 1
           fi
-          ls -la video.mp4
+          echo "Downloaded $i file(s)."
+          if [ "$i" -eq 1 ]; then
+            cp parts/part001.mp4 combined.mp4
+          else
+            ls parts/*.mp4 | sort | sed "s/^/file '/;s/$/'/" > list.txt
+            cat list.txt
+            ffmpeg -y -f concat -safe 0 -i list.txt -c copy combined.mp4 || \
+            ffmpeg -y -f concat -safe 0 -i list.txt -c:v libx264 -preset veryfast -b:v 4500k -maxrate 4500k -bufsize 9000k -pix_fmt yuv420p -c:a aac -b:a 128k combined.mp4
+          fi
+          ls -la combined.mp4
           echo "Going live..."
-          ffmpeg -re -i video.mp4 -c copy -f flv "rtmps://a.rtmps.youtube.com/live2/$STREAM_KEY" || \
-          ffmpeg -re -i video.mp4 -c:v libx264 -preset veryfast -b:v 4500k -maxrate 4500k -bufsize 9000k -pix_fmt yuv420p -c:a aac -b:a 128k -f flv "rtmps://a.rtmps.youtube.com/live2/$STREAM_KEY"
+          ffmpeg -re -i combined.mp4 -c copy -f flv "rtmps://a.rtmps.youtube.com/live2/$STREAM_KEY" || \
+          ffmpeg -re -i combined.mp4 -c:v libx264 -preset veryfast -b:v 4500k -maxrate 4500k -bufsize 9000k -pix_fmt yuv420p -c:a aac -b:a 128k -f flv "rtmps://a.rtmps.youtube.com/live2/$STREAM_KEY"
