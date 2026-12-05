@@ -305,8 +305,11 @@ const PANEL_HTML = `<!DOCTYPE html>
   progress::-webkit-progress-bar { background: #eceff2; border-radius: 99px; }
   progress::-webkit-progress-value { background: var(--red); border-radius: 99px; }
 
-  #msg { margin-top: 14px; font-size: 14px; line-height: 1.5; white-space: pre-wrap; }
-  .ok { color: var(--green); } .err { color: var(--red2); }
+  #msg { display: none; margin-top: 14px; font-size: 14px; line-height: 1.6; white-space: pre-wrap; padding: 13px 15px; border-radius: 12px; border: 1px solid var(--border); background: var(--surface2); }
+  #msg.show { display: block; }
+  #msg.ok { background: #e9f9f1; border-color: #b7e6cd; color: #0b5c3f; }
+  #msg.err { background: #fdecea; border-color: #f3c1bb; color: #8f1d14; }
+  .note { margin-top: 14px; background: #eef4fe; border: 1px solid #cfdefc; color: #274b8f; border-radius: 12px; padding: 12px 14px; font-size: 13px; line-height: 1.6; }
 
   .run { display: flex; align-items: center; gap: 10px; background: var(--surface); border: 1px solid var(--border); border-radius: 12px; padding: 11px 13px; margin-bottom: 9px; font-size: 13.5px; box-shadow: var(--shadow); }
   .run.clickable { cursor: pointer; }
@@ -435,7 +438,7 @@ const PANEL_HTML = `<!DOCTYPE html>
 
       <button class="btn btn-red btn-big" id="startBtn">GO LIVE — Start workflow</button>
       <div id="msg"></div>
-      <div class="hint">Reminder: after the workflow starts, open YouTube Studio and press <b>Go Live</b> — auto-start is off, so YouTube holds the feed until you press it.</div>
+      <div class="note"><b>One more step after starting:</b> YouTube holds the feed until you press <b>Go Live</b> in YouTube Studio — auto-start is off. You can follow the run step by step on the Activity page.</div>
     </div>
   </section>
 
@@ -651,16 +654,16 @@ function collectInputs(wf) {
   }
   return {};
 }
-function show(text, cls) { var m = $("msg"); m.textContent = text; m.className = cls || ""; }
+function show(text, cls) { var m = $("msg"); m.textContent = text; m.className = "show " + (cls || ""); }
 
 $("startBtn").addEventListener("click", function () {
-  if (currentWf === "stream" && collectUrls().length === 0) { show("At least one video link dao — ba ekta file upload koro.", "err"); return; }
-  if (currentWf === "subchallenge" && !$("in-channel_id").value.trim()) { show("Channel ID dao age.", "err"); return; }
+  if (currentWf === "stream" && collectUrls().length === 0) { show("Please add at least one video link above — or upload a file first.", "err"); return; }
+  if (currentWf === "subchallenge" && !$("in-channel_id").value.trim()) { show("Please enter your Channel ID first.", "err"); return; }
   var inputs = collectInputs(currentWf);
   var btn = $("startBtn"); btn.disabled = true; btn.textContent = "Starting...";
-  show("Sending the start command...");
+  show("Starting your stream — sending the command to GitHub Actions...");
   callApi({ workflow: currentWf, inputs: inputs }).then(function () {
-    show("Workflow started: " + currentWf + "\\nActivity page-e log dekhte parba. YouTube Studio-te giye Go Live chapo (auto-start off ache).", "ok");
+    show("Success — the workflow has started.\n\nNow open YouTube Studio and press Go Live to push the feed to your channel. You can follow every step on the Activity page.", "ok");
     loadRuns();
   }).catch(function (e) {
     show("Error: " + e.message, "err");
