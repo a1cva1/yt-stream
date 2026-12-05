@@ -7,6 +7,11 @@ on:
         description: "Video links, ONE PER LINE (intro already inside the videos). Google Drive share links or Dropbox dl=1 links. Multiple files play back-to-back in order."
         required: true
         type: string
+      loop_plays:
+        description: "How many times to play the full set of files (1 = no loop). Total runtime cap is about 5h50m."
+        required: false
+        default: "1"
+        type: string
 
 jobs:
   stream:
@@ -22,6 +27,7 @@ jobs:
         env:
           STREAM_KEY: ${{ secrets.STREAM_KEY }}
           VIDEO_URLS: ${{ inputs.video_urls }}
+          LOOP_PLAYS: ${{ inputs.loop_plays }}
         run: |
           set -e
           if [ -z "$STREAM_KEY" ]; then
@@ -58,6 +64,10 @@ jobs:
             ffmpeg -y -f concat -safe 0 -i list.txt -c:v libx264 -preset veryfast -b:v 4500k -maxrate 4500k -bufsize 9000k -pix_fmt yuv420p -c:a aac -b:a 128k combined.mp4
           fi
           ls -la combined.mp4
-          echo "Going live..."
-          ffmpeg -re -i combined.mp4 -c copy -f flv "rtmps://a.rtmps.youtube.com/live2/$STREAM_KEY" || \
-          ffmpeg -re -i combined.mp4 -c:v libx264 -preset veryfast -b:v 4500k -maxrate 4500k -bufsize 9000k -pix_fmt yuv420p -c:a aac -b:a 128k -f flv "rtmps://a.rtmps.youtube.com/live2/$STREAM_KEY"
+          PLAYS="${LOOP_PLAYS:-1}"
+          case "$PLAYS" in ''|*[!0-9]*) PLAYS=1 ;; esac
+          if [ "$PLAYS" -lt 1 ]; then PLAYS=1; fi
+          LOOPARG=$((PLAYS-1))
+          echo "Going live - playing the set $PLAYS time(s)..."
+          ffmpeg -re -stream_loop $LOOPARG -i combined.mp4 -c copy -f flv "rtmps://a.rtmps.youtube.com/live2/$STREAM_KEY" || \
+          ffmpeg -re -stream_loop $LOOPARG -i combined.mp4 -c:v libx264 -preset veryfast -b:v 4500k -maxrate 4500k -bufsize 9000k -pix_fmt yuv420p -c:a aac -b:a 128k -f flv "rtmps://a.rtmps.youtube.com/live2/$STREAM_KEY"
